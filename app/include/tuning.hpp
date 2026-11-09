@@ -9,8 +9,9 @@ namespace tuning
 {
 inline constexpr uint8_t wheel_count = 4;
 
-// C610 挂在 FDCAN2（PB5/PB6，CubeMX 里已配 1 Mbps 经典帧）；FDCAN1 留给 DM 电机 IMU。
-inline constexpr bsp::can::handle drive_bus = bsp::can::handle::fdcan2;
+// C610 挂在 C 板的 CAN1（PD0/PD1，CubeMX 里已配 1 Mbps 经典帧）。
+// 改接 CAN2（PB5/PB6）时只需把这里换成 can2，运动学与 PID 都不用动。
+inline constexpr bsp::can::handle drive_bus = bsp::can::handle::can1;
 inline constexpr bsp::can::config drive_config{drive_bus, bsp::can::id_type::standard};
 // manager 内部的总线槽位，与上面的物理总线编号无关，四个电调共用一条即可。
 inline constexpr uint8_t drive_slot = 0;         // 总线通道，8各槽位
@@ -27,17 +28,24 @@ inline constexpr float half_width = 0.140f;   // 轮轴到车体中心横向距�
 // 顺序：左前、右前、左后、右后。
 inline constexpr float direction[wheel_count]{1.0f, -1.0f, 1.0f, -1.0f}; // 修正方向
 
-// 速度环初值。输入 rad/s，输出 C610 电流计数（±10000 对应 ±10 A）。
-// 台架空载从 kp=0.1 起调，先把 ki/kd 保持 0，等稳态误差出来再加积分。
-inline constexpr float speed_kp = 0.1f;
+// 速度环初值。给定是轮侧角速度 rad/s，输出是 C610 电流计数（±10000 对应 ±10 A）。
+// kp=0.1 在 rad/s 量纲下等于没给：10 rad/s 的误差只出 1 个计数，电机不会转。
+// 200 是起步值：误差 10 rad/s 出 2000 计数（2 A，正好被下面的 20% 限幅截住）。
+inline constexpr float speed_kp = 200.0f;
 inline constexpr float speed_ki = 0.0f;
 inline constexpr float speed_kd = 0.0f;
-inline constexpr float speed_max_output = 10000.0f;
-inline constexpr float speed_max_iout = 2000.0f;
+// 首版只放 20% 电流：台架确认方向和响应后再改回 10000。
+inline constexpr float speed_max_output = 2000.0f;
+inline constexpr float speed_max_iout = 300.0f;
 
 // 台架指令幅值：遥控摇杆满量程对应的给定。
 inline constexpr float bench_max_current = 3000.0f; // 空载试转先给 30% 电流
-inline constexpr float bench_max_velocity = 30.0f;  // rad/s 量级
+inline constexpr float bench_max_velocity = 10.0f;  // rad/s，约 95 rpm 输出轴，台架不要给太高
 inline constexpr float body_max_velocity = 1.0f;    // 整车平移 m/s
 inline constexpr float body_max_omega = 3.0f;       // 整车自转 rad/s
+
+// ── 遥控选型 ─────────────────────────────────────────────────────────────
+// true = PS2 手柄（modules/ps2_remote，SPI 六针接收机）；false = DBUS 接收机（UART）。
+// 接线与按钮映射都归 ps2_remote 模块管，这里只留一个开关。
+inline constexpr bool remote_use_ps2 = true;
 } // namespace tuning

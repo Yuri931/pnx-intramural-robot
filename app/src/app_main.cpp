@@ -5,6 +5,7 @@
 #include "bsp_usart.hpp"
 #include "main.h"
 #include "memory.hpp"
+#include "ps2_remote.hpp"
 #include "remoter.hpp"
 #include "tx_api.h"
 #include "user_config.hpp"
@@ -75,7 +76,7 @@ void run_remote(ULONG)
     auto result = bsp::usart::configure(port, user_config::dr16_line);
     if (result == status::ok)
     {
-        // UART5 只有 RX DMA，发送走阻塞模式即可。
+        // 遥控接收口只有 RX DMA（C 板是 USART3），发送走阻塞模式即可。
         const auto method =
             user_config::dr16_uart.dma.tx ? bsp::usart::mode::dma : bsp::usart::mode::block;
         result = bsp::usart::init(user_config::dr16_uart, method);
@@ -135,13 +136,16 @@ void run_remote(ULONG)
 
 void run_control(ULONG)
 {
+    // 输入源二选一：DBUS 接收机走本文件的快照，PS2 手柄由 ps2_remote 模块自带线程。
+    remotes::reading (*const read_input)(uint32_t&, bool&) =
+        tuning::remote_use_ps2 ? ps2_remote::fetch : fetch;
     uint8_t bench = 0;
     bool last_button = false;
     for (;;)
     {
         uint32_t stamp = 0;
         bool valid = false;
-        const auto remote = fetch(stamp, valid);
+        const auto remote = read_input(stamp, valid);
         const uint32_t now = HAL_GetTick();
         const bool online = valid && now - stamp <= user_config::remoter::offline_timeout_ms;
 
@@ -192,9 +196,18 @@ extern "C" void app_start()
         Error_Handler();
         return;
     }
-    if (tx_thread_create(&remote_thread, const_cast<CHAR*>("remote"), run_remote, 0, remote_stack,
-            sizeof(remote_stack), remote_priority, remote_priority, TX_NO_TIME_SLICE,
-            TX_AUTO_START) != TX_SUCCESS)
+    // 输入设备二选一：PS2 手柄（模块自带采集线程）或 DBUS 接收机（本文件跑 UART 线程）。
+    if (tuning::remote_use_ps2)
+    {
+        if (ps2_remote::start(remote_priority) != pnxtypes::status::ok)
+        {
+            Error_Handler();
+            return;
+        }
+    }
+    else if (tx_thread_create(&remote_thread, const_cast<CHAR*>("remote"), run_remote, 0,
+                 remote_stack, sizeof(remote_stack), remote_priority, remote_priority,
+                 TX_NO_TIME_SLICE, TX_AUTO_START) != TX_SUCCESS)
     {
         Error_Handler();
         return;

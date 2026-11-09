@@ -23,15 +23,7 @@ struct target // 由上层下发的给定，整车模式下是车体速度，台
     float omega = 0.0f;    // mode::wheel，rad/s
 };
 
-{
-    float current = 0.0f;  // mode::current，C610 计数 -10000..10000
-    float velocity = 0.0f; // mode::velocity，轮速 rad/s
-    float vx = 0.0f;       // mode::wheel，车体系 m/s
-    float vy = 0.0f;       // mode::wheel，车体系 m/s
-    float omega = 0.0f;    // mode::wheel，rad/s
-};
-
-// 注册四个 C610 并启动 FDCAN2；在 ThreadX 初始化后调用一次。
+// 注册四个 C610 并启动 CAN1；在 ThreadX 初始化后调用一次。
 pnxtypes::status init() noexcept;
 
 // 依次调用：先选模式、选台架电机、下指令，最后 update()。
