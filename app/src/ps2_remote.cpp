@@ -1,8 +1,10 @@
 #include "ps2_remote.hpp"
 
+#include "bsp_dwt.hpp"
 #include "bsp_gpio.hpp"
 #include "bsp_spi.hpp"
 #include "main.h"
+#include "tuning.hpp"
 #include "tx_api.h"
 
 namespace ps2_remote
@@ -15,8 +17,8 @@ constexpr uint32_t transfer_timeout_ms = 5;
 
 // CS 低有效，而 gpio::config 的 active 默认是 high
 // （boards/wrapper/f407_cboard/include/config.hpp:58）。这里必须显式给 low，
-// 否则 set_active(cs, true) 会把 PC8 拉高，手柄永远不被选中，读回来全是 0xFF。
-constexpr bsp::gpio::config cs{bsp::gpio::port::c, 8, bsp::active_level::low};
+// 否则 set_active(cs, true) 会把 CS 拉高，手柄永远不被选中，读回来全是 0xFF。
+// 引脚与 SPI 实例统一放在 tuning.hpp：接的是用户排针 SPI2（CS=PB12）。
 
 TX_THREAD thread{};
 alignas(8) uint8_t stack[stack_size]{};
@@ -25,18 +27,20 @@ remotes::reading snapshot{}; // 摇杆数据快照
 uint32_t snapshot_ms = 0;    // 快照时间
 bool snapshot_valid = false; // 成功收到快照
 
-// CS 拉低 → 9 字节 → CS 拉高。阻塞方式（不走中断）：0.22 ms 在 20 ms 周期里可忽略，
-// 也就不用管 SPI1 中断在 bsp 层是否被使能。
+// CS 拉低 → 9 字节 → CS 拉高。阻塞方式（不走中断）：164 kHz 下一帧约 0.44 ms，
+// 在 20 ms 周期里可忽略，也就不用管 SPI 中断在 bsp 层是否被使能。
 bool transfer(const uint8_t* tx, uint8_t* rx) noexcept
 {
-    if (bsp::gpio::set_active(cs, true) != pnxtypes::status::ok)
+    if (bsp::gpio::set_active(tuning::ps2_cs, true) != pnxtypes::status::ok)
     {
         return false;
     }
-    const auto result = bsp::spi::transmit_receive(bsp::spi::handle::spi1, tx, rx,
+    // 片选建立时间：手柄从 CS 拉低到第一个时钟沿要留余量，否则首字节采样在拐点上。
+    bsp::dwt::delay_us(tuning::ps2_cs_setup_us);
+    const auto result = bsp::spi::transmit_receive(tuning::ps2_spi, tx, rx,
         remotes::ps2::frame_size, transfer_timeout_ms);
     // 收发失败也必须把 CS 抬回去，否则总线一直被占，下一帧必定失败。
-    (void)bsp::gpio::set_active(cs, false);
+    (void)bsp::gpio::set_active(tuning::ps2_cs, false);
     return result == pnxtypes::status::ok;
 }
 
@@ -100,13 +104,13 @@ void publish(const remotes::reading& value) noexcept
     TX_RESTORE
 }
 
-void run(ULONG)
+void run(ULONG) // 线程入口
 {
     static constexpr uint8_t query[remotes::ps2::frame_size]{0x01, 0x42, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00};
     uint8_t rx[remotes::ps2::frame_size]{};
-    (void)bsp::gpio::set_active(cs, false);
-    enter_analog();
+    (void)bsp::gpio::set_active(tuning::ps2_cs, false);
+    enter_analog(); // 进入模拟模式
     for (;;)
     {
         if (transfer(query, rx))

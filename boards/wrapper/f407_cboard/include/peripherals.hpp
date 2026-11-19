@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "can.h"
 #include "spi.h"
+#include "spi2.hpp"
 #include "tim.h"
 #include "usart.h"
 
@@ -15,6 +16,8 @@ namespace bsp::peripherals
     {
         case spi::handle::spi1:
             return &hspi1;
+        case spi::handle::spi2:
+            return &hspi2;
         default:
             return nullptr;
     }

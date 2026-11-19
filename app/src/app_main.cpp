@@ -10,6 +10,10 @@
 #include "tx_api.h"
 #include "user_config.hpp"
 
+#include "bsp_pwm.hpp"
+#include "servo.hpp"
+#include <algorithm>
+
 #include <cstring>
 
 namespace
@@ -67,6 +71,44 @@ remotes::reading fetch(uint32_t& now, bool& valid) noexcept
     return value;
 }
 
+pnxtypes::status init_servos() noexcept
+{
+    for (const auto& output : tuning::servos)
+    {
+        if (output.role == servo::servo_role::gripper)
+        {
+            const auto result = servo::start(output, 1000);
+            if (result != pnxtypes::status::ok)
+            {
+                return result;
+            }
+        }
+        else if (output.role == servo::servo_role::base)
+        {
+            const uint32_t center_us = (output.min_pulse_us + output.max_pulse_us) / 2;
+            const auto result = servo::start(output, center_us);
+            if (result != pnxtypes::status::ok)
+            {
+                return result;
+            }
+        }
+        else if (output.role == servo::servo_role::elbow)
+        {
+            const uint32_t center_us = (output.min_pulse_us + output.max_pulse_us) / 2;
+            const auto result = servo::start(output, center_us);
+            if (result != pnxtypes::status::ok)
+            {
+                return result;
+            }
+        }
+        else
+        {
+            return pnxtypes::status::invalid_arg;
+        }
+    }
+    return pnxtypes::status::ok;
+}
+
 // DBUS 没有帧头，只能滑动找 18 字节的合法帧：解码器会检查五个通道落在 1024±660、
 // 两个开关不为 0，错位窗口几乎必然被拒。
 void run_remote(ULONG)
@@ -83,8 +125,8 @@ void run_remote(ULONG)
     }
     if (result == status::ok)
     {
-        result = bsp::usart::start_rx_to_idle(port, dr16_dma,
-            bsp::usart::rx_callback::bind<collect>());
+        result =
+            bsp::usart::start_rx_to_idle(port, dr16_dma, bsp::usart::rx_callback::bind<collect>());
     }
     if (result != status::ok)
     {
@@ -140,7 +182,11 @@ void run_control(ULONG)
     remotes::reading (*const read_input)(uint32_t&, bool&) =
         tuning::remote_use_ps2 ? ps2_remote::fetch : fetch;
     uint8_t bench = 0;
-    bool last_button = false;
+    bool last_button = false; // 底盘bench模式
+
+    bool servo_mode = true;
+    bool last_select = false; // 舵机测试模式
+
     for (;;)
     {
         uint32_t stamp = 0;
@@ -148,20 +194,76 @@ void run_control(ULONG)
         const auto remote = read_input(stamp, valid);
         const uint32_t now = HAL_GetTick();
         const bool online = valid && now - stamp <= user_config::remoter::offline_timeout_ms;
+        const bool select_down = online && ((remote.buttons & ps2_remote::button_select) != 0);
+
+        if (select_down && !last_select)
+        {
+            // 按一次 Select 在舵机测试模式和原底盘模式之间切换。
+            servo_mode = !servo_mode;
+        }
+        last_select = select_down;
 
         chassis::mode mode = chassis::mode::relax;
         chassis::target target{};
-        if (online)
+        if (online && servo_mode)
         {
-            if (remote.left_sw == remotes::sw_state::mid)
+            for (const auto& output : tuning::servos)
+            {
+                if (servo::set_normalized(output, remote.wheel) != pnxtypes::status::ok)
+                {
+                    Error_Handler();
+                    return;
+                }
+            }
+
+            // 舵机测试时明确让底盘进入 relax，不改变底盘控制接口。
+            bench = 0;
+            mode = chassis::mode::relax;
+            target = {};
+            last_button = remote.button;
+        }
+        else if (servo_mode)
+        {
+            for (const auto& output : tuning::servos)
+            {
+                if (servo::set_pulse_width_us(output, 1000) != pnxtypes::status::ok)
+                {
+                    Error_Handler();
+                    return;
+                } // 现在下电的时候全是0°
+                tx_thread_sleep(1000);
+                if (servo::set_pulse_width_us(output, 1500) != pnxtypes::status::ok)
+                {
+                    Error_Handler();
+                    return;
+                }
+                tx_thread_sleep(1000);
+                if (servo::set_pulse_width_us(output, 1600) != pnxtypes::status::ok)
+                {
+                    Error_Handler();
+                    return;
+                }
+                tx_thread_sleep(1000);
+            }
+
+            // 舵机测试时明确让底盘进入 relax，不改变底盘控制接口。
+            bench = 0;
+            mode = chassis::mode::relax;
+            target = {};
+            last_button = remote.button;
+        }
+        else if (online)
+        {
+            if (remote.left_sw == remotes::sw_state::mid) // 左位档位mid
             {
                 // 台架：按钮轮换待测电机，右拨杆选电流还是速度环。
                 if (remote.button && !last_button)
                 {
-                    bench = static_cast<uint8_t>((bench + 1) % tuning::wheel_count);
+                    bench = static_cast<uint8_t>((bench + 1) % tuning::wheel_count); // 电机循环
                 }
-                mode = remote.right_sw == remotes::sw_state::low ? chassis::mode::current
-                                                                 : chassis::mode::velocity;
+                mode = remote.right_sw == remotes::sw_state::low
+                           ? chassis::mode::current // 右位选模式
+                           : chassis::mode::velocity;
                 target.current = remote.wheel * tuning::bench_max_current;
                 target.velocity = remote.wheel * tuning::bench_max_velocity;
             }
@@ -196,6 +298,12 @@ extern "C" void app_start()
         Error_Handler();
         return;
     }
+
+    if (init_servos() != pnxtypes::status::ok) // 初始化给的是中位
+    {
+        Error_Handler();
+        return;
+    }
     // 输入设备二选一：PS2 手柄（模块自带采集线程）或 DBUS 接收机（本文件跑 UART 线程）。
     if (tuning::remote_use_ps2)
     {
@@ -207,7 +315,7 @@ extern "C" void app_start()
     }
     else if (tx_thread_create(&remote_thread, const_cast<CHAR*>("remote"), run_remote, 0,
                  remote_stack, sizeof(remote_stack), remote_priority, remote_priority,
-                 TX_NO_TIME_SLICE, TX_AUTO_START) != TX_SUCCESS)
+                 TX_NO_TIME_SLICE, TX_AUTO_START) != TX_SUCCESS) // PS2 手柄线程
     {
         Error_Handler();
         return;

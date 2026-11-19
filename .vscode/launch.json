@@ -24,6 +24,8 @@
       "serverpath": "openocd",
       "cwd": "${workspaceFolder}",
       "executable": "${workspaceFolder}/build/h723_mc02/embedded_framework.elf",
+
+      
       "configFiles": [
         "interface/stlink.cfg",
         "target/stm32h7x.cfg"
@@ -38,6 +40,10 @@
       "serverpath": "openocd",
       "cwd": "${workspaceFolder}",
       "executable": "${workspaceFolder}/build/f407_cboard/embedded_framework.elf",
+      "liveWatch": {
+        "enabled": true,
+        "samplesPerSecond": 4
+      },
       "configFiles": [
         "interface/cmsis-dap.cfg",
         "target/stm32f4x.cfg"

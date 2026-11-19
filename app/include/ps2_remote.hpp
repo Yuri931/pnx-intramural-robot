@@ -19,9 +19,6 @@ inline constexpr uint16_t button_r2 = 0x0200;
 inline constexpr uint16_t button_l1 = 0x0400;
 inline constexpr uint16_t button_r1 = 0x0800;
 
-// 接线（六针接收机）：VCC→3.3V、GND→GND、CS→PC8、CLK→PB3、MISO→PB4、MOSI→PA7。
-// 采集线程归本文件所有，优先级由调用方给（必须低于 USB 的 10）。
-// 手柄没插或 SPI 没起来时不阻塞启动，控制线程按失联处理。
 pnxtypes::status start(uint32_t priority) noexcept;
 
 // 最近一帧。没有新帧时 valid = false，stamp 是最后一次成功解码的 HAL 毫秒。

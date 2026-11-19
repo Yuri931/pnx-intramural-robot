@@ -4,6 +4,9 @@
 // 这些值上整车后需要换成实测值；量出来之前不要相信任何"能动就行"的数字。
 
 #include "bsp_can.hpp"
+#include "bsp_gpio.hpp"
+#include "bsp_pwm.hpp"
+#include "servo.hpp"
 
 namespace tuning
 {
@@ -45,7 +48,26 @@ inline constexpr float body_max_velocity = 1.0f;    // 整车平移 m/s
 inline constexpr float body_max_omega = 3.0f;       // 整车自转 rad/s
 
 // ── 遥控选型 ─────────────────────────────────────────────────────────────
-// true = PS2 手柄（modules/ps2_remote，SPI 六针接收机）；false = DBUS 接收机（UART）。
+// true = PS2 手柄（app/src/ps2_remote.cpp，SPI 六针接收机）；false = DBUS 接收机（UART）。
 // 接线与按钮映射都归 ps2_remote 模块管，这里只留一个开关。
 inline constexpr bool remote_use_ps2 = true;
+
+// PS2 接收机接 C 板「用户 SPI」排针，即 SPI2；板载 BMI088 占的是 SPI1（PB3/PB4/PA7），
+// 那组引脚在 PCB 上只连到 IMU，外壳排针没有引出，接手柄会读全 0。
+// 引脚对应：SCK=PB13、MISO=PB14、MOSI=PB15、CS=PB12（SPI2_NSS 当普通输出用）。
+inline constexpr auto ps2_spi = bsp::spi::handle::spi2;
+inline constexpr bsp::gpio::config ps2_cs{bsp::gpio::port::b, 12, bsp::active_level::low};
+// 手柄要求片选拉低后先稳住再打时钟。实测直接发送时读回的帧头是错位的
+// （期望 FF 73 5A，实得 FF E7 A0），加 5 us 建立时间排除这一项。
+inline constexpr uint32_t ps2_cs_setup_us = 5;
+
+// TIM1 周期由 F407 的 CubeMX 配置统一设置；这里只配置各舵机脉宽范围。
+inline constexpr servo::config servos[] = {
+    {bsp::peripherals::tim1, bsp::pwm::channel::ch1, 500, 2500,
+        servo::servo_role::base}, // 黑色mg996,180°，脉宽500 ~2500us {bsp::peripherals::tim1,
+    {bsp::peripherals::tim1, bsp::pwm::channel::ch2, 1000, 1600,
+        servo::servo_role::gripper} // SG90,夹爪，脉宽500~2500us
+    //{bsp}};
+
+};
 } // namespace tuning

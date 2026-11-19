@@ -24,7 +24,8 @@ namespace spi
 enum class handle : uint8_t
 {
     none,
-    spi1
+    spi1,
+    spi2
 };
 
 struct config
@@ -111,6 +112,9 @@ namespace bsp::peripherals
 {
 // DMA flags are {rx, tx}; SPI1_IRQn is not enabled in the IOC.
 inline constexpr spi::config spi1{spi::handle::spi1, {true, true}, false};
+// SPI2 is not in the IOC: boards/wrapper/f407_cboard/src/init.cpp initializes it in
+// board_init_spi2() (user header PB12..PB15). No DMA/IRQ, PS2 sampling is blocking.
+inline constexpr spi::config spi2{spi::handle::spi2, {}, false};
 inline constexpr usart::config usart1{usart::handle::usart1, {true, true}};
 inline constexpr usart::config usart2{usart::handle::usart2, {true, true}};
 inline constexpr usart::config usart3{usart::handle::usart3, {true, false}};
@@ -127,8 +131,10 @@ inline constexpr pwm::config tim10{168000000U, pwm::handle::tim10, 0x01U}; // CH
 // active retains the type default (high) and must be chosen by the consumer.
 inline constexpr gpio::config pc8{gpio::port::c, 8};
 inline constexpr gpio::config pg6{gpio::port::g, 6};
+// SPI2 user header chip select; driven as a plain output in board_init_spi2().
+inline constexpr gpio::config pb12{gpio::port::b, 12};
 
-inline constexpr spi::config spi_configs[]{spi1};
+inline constexpr spi::config spi_configs[]{spi1, spi2};
 inline constexpr usart::config usart_configs[]{usart1, usart2, usart3, usart6};
 inline constexpr pwm::config pwm_configs[]{tim1, tim4, tim8, tim10};
 } // namespace bsp::peripherals
