@@ -59,7 +59,7 @@ inline constexpr auto ps2_spi = bsp::spi::handle::spi2;
 inline constexpr bsp::gpio::config ps2_cs{bsp::gpio::port::b, 12, bsp::active_level::low};
 // 手柄要求片选拉低后先稳住再打时钟。实测直接发送时读回的帧头是错位的
 // （期望 FF 73 5A，实得 FF E7 A0），加 5 us 建立时间排除这一项。
-inline constexpr uint32_t ps2_cs_setup_us = 5;
+inline constexpr uint32_t ps2_cs_setup_us = 10;
 
 // TIM1 周期由 F407 的 CubeMX 配置统一设置；这里只配置各舵机脉宽范围。
 inline constexpr servo::config servos[] = {

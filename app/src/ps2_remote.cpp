@@ -37,11 +37,20 @@ bool transfer(const uint8_t* tx, uint8_t* rx) noexcept
     }
     // 片选建立时间：手柄从 CS 拉低到第一个时钟沿要留余量，否则首字节采样在拐点上。
     bsp::dwt::delay_us(tuning::ps2_cs_setup_us);
-    const auto result = bsp::spi::transmit_receive(tuning::ps2_spi, tx, rx,
-        remotes::ps2::frame_size, transfer_timeout_ms);
+    bool ok = true;
+    for (uint8_t i = 0; i < remotes::ps2::frame_size; ++i)
+    {
+        if (bsp::spi::transmit_receive(tuning::ps2_spi, &tx[i], &rx[i], 1, transfer_timeout_ms) !=
+            pnxtypes::status::ok)
+        {
+            ok = false;
+            break;
+        }
+        bsp::dwt::delay_us(16);
+    }
     // 收发失败也必须把 CS 抬回去，否则总线一直被占，下一帧必定失败。
     (void)bsp::gpio::set_active(tuning::ps2_cs, false);
-    return result == pnxtypes::status::ok;
+    return ok;
 }
 
 // 手柄上电可能是数字模式（ID 0x41），此时 5..8 字节不是模拟量，decode 会一直拒帧。
@@ -60,14 +69,14 @@ void enter_analog() noexcept
     {
         return;
     }
-    tx_thread_sleep(1);
+    tx_thread_sleep(20);
     if (!transfer(analog, rx))
     {
         return;
     }
-    tx_thread_sleep(1);
+    tx_thread_sleep(20);
     (void)transfer(leave, rx);
-    tx_thread_sleep(1);
+    tx_thread_sleep(20);
 }
 
 // 手柄没有拨杆：把按钮翻译成 driver 层的档位语义，控制线程就不用区分输入设备。
@@ -110,7 +119,10 @@ void run(ULONG) // 线程入口
         0x00, 0x00, 0x00};
     uint8_t rx[remotes::ps2::frame_size]{};
     (void)bsp::gpio::set_active(tuning::ps2_cs, false);
+
+    tx_thread_sleep(50);
     enter_analog(); // 进入模拟模式
+
     for (;;)
     {
         if (transfer(query, rx))
@@ -118,7 +130,12 @@ void run(ULONG) // 线程入口
             remotes::ps2::frame raw{};
             for (uint8_t i = 0; i < remotes::ps2::frame_size; ++i)
             {
+
                 raw.bytes[i] = rx[i];
+            }
+            if (raw.bytes[1] == 0x79U)
+            {
+                raw.bytes[1] = 0x73U;
             }
             remotes::ps2::sample sample{};
             if (remotes::ps2::decode(raw, sample, deadzone) == pnxtypes::status::ok)
