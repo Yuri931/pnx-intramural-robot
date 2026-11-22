@@ -13,6 +13,7 @@
 #include "bsp_pwm.hpp"
 #include "servo.hpp"
 #include <algorithm>
+#include "led.hpp"
 
 #include <cstring>
 
@@ -111,6 +112,7 @@ pnxtypes::status init_servos() noexcept
 
 // DBUS 没有帧头，只能滑动找 18 字节的合法帧：解码器会检查五个通道落在 1024±660、
 // 两个开关不为 0，错位窗口几乎必然被拒。
+
 void run_remote(ULONG)
 {
     using pnxtypes::status;
@@ -176,6 +178,8 @@ void run_remote(ULONG)
     }
 }
 
+const int8_t led_state = -1;
+
 void run_control(ULONG)
 {
     // 输入源二选一：DBUS 接收机走本文件的快照，PS2 手柄由 ps2_remote 模块自带线程。
@@ -186,6 +190,9 @@ void run_control(ULONG)
 
     bool servo_mode = true;
     bool last_select = false; // 舵机测试模式
+
+    chassis::mode now_mode = chassis::mode::relax;
+    chassis::mode last_mode = chassis::mode::relax;
 
     for (;;)
     {
@@ -203,7 +210,8 @@ void run_control(ULONG)
         }
         last_select = select_down;
 
-        chassis::mode mode = chassis::mode::relax;
+        now_mode = chassis::mode::relax;
+        last_mode = now_mode;
         chassis::target target{};
         if (online && servo_mode)
         {
@@ -218,65 +226,69 @@ void run_control(ULONG)
 
             // 舵机测试时明确让底盘进入 relax，不改变底盘控制接口。
             bench = 0;
-            mode = chassis::mode::relax;
+            now_mode = chassis::mode::relax;
+            last_mode = now_mode;
             target = {};
             last_button = remote.button;
         }
-        else if (servo_mode)
-        {
-            for (const auto& output : tuning::servos)
-            {
-                if (servo::set_pulse_width_us(output, 1000) != pnxtypes::status::ok)
-                {
-                    Error_Handler();
-                    return;
-                } // 现在下电的时候全是0°
-                tx_thread_sleep(1000);
-                if (servo::set_pulse_width_us(output, 1500) != pnxtypes::status::ok)
-                {
-                    Error_Handler();
-                    return;
-                }
-                tx_thread_sleep(1000);
-                if (servo::set_pulse_width_us(output, 1600) != pnxtypes::status::ok)
-                {
-                    Error_Handler();
-                    return;
-                }
-                tx_thread_sleep(1000);
-            }
+        // else if (servo_mode)
+        // {
+        //     for (const auto& output : tuning::servos)
+        //     {
+        //         if (servo::set_pulse_width_us(output, 1000) != pnxtypes::status::ok)
+        //         {
+        //             Error_Handler();
+        //             return;
+        //         } // 现在下电的时候全是0°
+        //         tx_thread_sleep(1000);
+        //         if (servo::set_pulse_width_us(output, 1500) != pnxtypes::status::ok)
+        //         {
+        //             Error_Handler();
+        //             return;
+        //         }
+        //         tx_thread_sleep(1000);
+        //         // if (servo::set_pulse_width_us(output, 1600) != pnxtypes::status::ok)
+        //         // {
+        //         //     Error_Handler();
+        //         //     return;
+        //         // }
+        //         // tx_thread_sleep(1000);
+        //     }
 
-            // 舵机测试时明确让底盘进入 relax，不改变底盘控制接口。
-            bench = 0;
-            mode = chassis::mode::relax;
-            target = {};
-            last_button = remote.button;
-        }
-        else if (online)
+        //     // 舵机测试时明确让底盘进入 relax，不改变底盘控制接口。
+        //     bench = 0;
+        //     mode = chassis::mode::relax;
+        //     target = {};
+        //     last_button = remote.button;
+        // }
+        else if (online && !servo_mode)
         {
-            if (remote.left_sw == remotes::sw_state::mid) // 左位档位mid
+            if ()
             {
-                // 台架：按钮轮换待测电机，右拨杆选电流还是速度环。
-                if (remote.button && !last_button)
+                if (remote.left_sw == remotes::sw_state::mid) // 左位档位mid
                 {
-                    bench = static_cast<uint8_t>((bench + 1) % tuning::wheel_count); // 电机循环
+                    // 台架：按钮轮换待测电机，右拨杆选电流还是速度环。
+                    if (remote.button && !last_button)
+                    {
+                        bench = static_cast<uint8_t>((bench + 1) % tuning::wheel_count); // 电机循环
+                    }
+                    mode = remote.right_sw == remotes::sw_state::low
+                               ? chassis::mode::current // 右位选模式
+                               : chassis::mode::velocity;
+                    target.current = remote.wheel * tuning::bench_max_current;
+                    target.velocity = remote.wheel * tuning::bench_max_velocity;
                 }
-                mode = remote.right_sw == remotes::sw_state::low
-                           ? chassis::mode::current // 右位选模式
-                           : chassis::mode::velocity;
-                target.current = remote.wheel * tuning::bench_max_current;
-                target.velocity = remote.wheel * tuning::bench_max_velocity;
-            }
-            else if (remote.left_sw == remotes::sw_state::up)
-            {
-                mode = chassis::mode::wheel;
-                target.vx = remote.right_x * tuning::body_max_velocity;
-                target.vy = remote.right_y * tuning::body_max_velocity;
-                target.omega = remote.left_x * tuning::body_max_omega;
-            }
-            else
-            {
-                bench = 0; // 低档＝总停，下一次进台架从 1 号电机开始。
+                else if (remote.left_sw == remotes::sw_state::up)
+                {
+                    mode = chassis::mode::wheel;
+                    target.vx = remote.right_x * tuning::body_max_velocity;
+                    target.vy = remote.right_y * tuning::body_max_velocity;
+                    target.omega = remote.left_x * tuning::body_max_omega;
+                }
+                else
+                {
+                    bench = 0; // 低档＝总停，下一次进台架从 1 号电机开始。
+                }
             }
             last_button = remote.button;
         }

@@ -13,11 +13,16 @@ namespace
 using pnxtypes::status;
 
 motor::dji::m2006 wheels[tuning::wheel_count]{};
-uint8_t active = 0;                                           //单轮台架测试
+uint8_t active = 0; // 单轮台架测试
 chassis::mode selected = chassis::mode::relax;
 chassis::target requested{};
 
-bool send(void*, uint8_t slot, const motor::dji::frame_t& frame) noexcept   //将一帧电控命令发到总线上
+volatile float debug_ref = 0.0f; // 目标速度，rad/s
+volatile float debug_fdb = 0.0f; // 实测速度，rad/s
+volatile float debug_out = 0.0f; // PID 输出，电流计数
+
+bool send(void*, uint8_t slot,
+    const motor::dji::frame_t& frame) noexcept // 将一帧电控命令发到总线上
 {
     if (slot != tuning::drive_slot)
     {
@@ -36,8 +41,8 @@ void receive(bsp::can::handle, const bsp::can::rx_frame& frame) noexcept
     }
     // 中断上下文写入反馈，1 kHz 线程只读同一批 32 字节对齐的标量，不需要额外加锁；
     // 编码器累加只在中断里做，避免多写入者。
-    (void)drivetrain.receive(tuning::drive_slot,
-        static_cast<uint16_t>(frame.id & 0x7FFU), frame.data);
+    (void)drivetrain.receive(tuning::drive_slot, static_cast<uint16_t>(frame.id & 0x7FFU),
+        frame.data);
 }
 
 void relax_all() noexcept
@@ -86,8 +91,7 @@ void apply_wheel() noexcept
     for (uint8_t i = 0; i < tuning::wheel_count; ++i)
     {
         wheels[i].motor_mode = motor::mode::vel;
-        wheels[i].cmd.velocity =
-            tuning::direction[i] * linear[i] / tuning::wheel_radius;
+        wheels[i].cmd.velocity = tuning::direction[i] * linear[i] / tuning::wheel_radius;
     }
 }
 } // namespace
@@ -96,8 +100,8 @@ namespace chassis
 {
 status init() noexcept
 {
-    auto result = bsp::can::register_rx_callback(tuning::drive_bus,
-        bsp::can::rx_callback::bind<receive>());
+    auto result =
+        bsp::can::register_rx_callback(tuning::drive_bus, bsp::can::rx_callback::bind<receive>());
     if (result == status::ok)
     {
         result = bsp::can::init(tuning::drive_config);
@@ -162,6 +166,11 @@ void update() noexcept
     }
 
     drivetrain.update();
+
+    const uint8_t watched = (selected == mode::wheel) ? 0 : active;
+    debug_ref = wheels[watched].speed_pid.ref;
+    debug_fdb = wheels[watched].fdb.velocity;
+    debug_out = wheels[watched].speed_pid.result;
     // 反馈超时的电机强制退到空转：断线、上电顺序错、电调没接上都表现为这里被清掉。
     for (auto& item : wheels)
     {

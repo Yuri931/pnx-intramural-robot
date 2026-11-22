@@ -87,11 +87,11 @@ remotes::reading translate(const remotes::ps2::sample& sample) noexcept
     reading.buttons = sample.buttons;
     if ((sample.buttons & button_l1) != 0U)
     {
-        reading.left_sw = remotes::sw_state::mid;
+        reading.left_sw = remotes::sw_state::mid; // 台架
     }
     else if ((sample.buttons & button_r1) != 0U)
     {
-        reading.left_sw = remotes::sw_state::up;
+        reading.left_sw = remotes::sw_state::up; // 整车
     }
     reading.right_sw =
         (sample.buttons & button_l2) != 0U ? remotes::sw_state::low : remotes::sw_state::mid;

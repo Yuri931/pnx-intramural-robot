@@ -65,7 +65,7 @@ inline constexpr uint32_t ps2_cs_setup_us = 10;
 inline constexpr servo::config servos[] = {
     {bsp::peripherals::tim1, bsp::pwm::channel::ch1, 500, 2500,
         servo::servo_role::base}, // 黑色mg996,180°，脉宽500 ~2500us {bsp::peripherals::tim1,
-    {bsp::peripherals::tim1, bsp::pwm::channel::ch2, 1000, 1600,
+    {bsp::peripherals::tim1, bsp::pwm::channel::ch2, 1000, 1500,
         servo::servo_role::gripper} // SG90,夹爪，脉宽500~2500us
     //{bsp}};
 
