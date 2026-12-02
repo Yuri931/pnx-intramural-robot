@@ -96,10 +96,10 @@ remotes::reading translate(const remotes::ps2::sample& sample) noexcept
     reading.right_sw =
         (sample.buttons & button_l2) != 0U ? remotes::sw_state::low : remotes::sw_state::mid;
     reading.button = (sample.buttons & button_r2) != 0U;
-    reading.wheel = sample.ly;   // 台架给定：左摇杆前后
-    reading.right_x = sample.ly; // 整车 vx
-    reading.right_y = sample.lx; // 整车 vy
-    reading.left_x = sample.rx;  // 整车 omega
+    reading.wheel = sample.ly;    // 台架给定：左摇杆前后
+    reading.right_x = sample.ly;  // 整车 vx
+    reading.right_y = -sample.lx; // 整车 vy
+    reading.left_x = -sample.rx;  // 整车 omega
     return reading;
 }
 

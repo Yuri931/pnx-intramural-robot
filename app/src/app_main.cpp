@@ -14,7 +14,7 @@
 #include "servo.hpp"
 #include <algorithm>
 #include "led.hpp"
-
+#include "arm.hpp"
 #include <cstring>
 
 namespace
@@ -70,6 +70,66 @@ remotes::reading fetch(uint32_t& now, bool& valid) noexcept
     valid = snapshot_valid;
     TX_RESTORE
     return value;
+}
+
+constexpr uint8_t servo_count =
+    static_cast<uint8_t>(sizeof(tuning::servos) / sizeof(tuning::servos[0]));
+
+// LED 只在"该亮/该灭"变化时才写一次：WS2812 是阻塞 SPI，
+// 1 kHz 循环里每帧写会拖垮控制周期。
+struct led_state
+{
+    chassis::mode stage = chassis::mode::relax;
+    bool lit = false;
+    bool valid = false;
+};
+
+void show_stage(chassis::mode value) noexcept; 
+void update_led(led_state& state, chassis::mode stage, bool steady, uint32_t now) noexcept
+{
+    // steady = 整臂模式：常亮；否则以 250 ms 半周期闪。
+    const bool want = steady || (((now / 250U) % 2U) == 0U);
+
+    if (state.valid && state.stage == stage && state.lit == want)
+    {
+        return;
+    }
+
+    state.stage = stage;
+    state.lit = want;
+    state.valid = true;
+
+    if (want)
+    {
+        show_stage(stage);
+    }
+    else
+    {
+        (void)led::all_off();
+    }
+}
+
+
+
+bool solve_and_write(float x, float y, arm::pose& out) noexcept
+{
+    const float r = std::sqrt(x * x + y * y);
+    if (r > tuning::arm.reach_max_mm || r < tuning::arm.reach_min_mm)
+    {
+        return false;
+    }
+
+    if (!arm::inverse(x, y, tuning::arm.l1_mm, tuning::arm.l3_mm, tuning::arm.c_rad,
+            tuning::arm.elbow_up, out))
+    {
+        return false;
+    }
+
+    if (servo::set_angle(tuning::servos[0], out.q1) != pnxtypes::status::ok)
+    {
+        return false;
+    }
+    return servo::set_angle(tuning::servos[1], out.theta2) == pnxtypes::status::ok;
 }
 
 pnxtypes::status init_servos() noexcept
@@ -178,125 +238,203 @@ void run_remote(ULONG)
     }
 }
 
-const int8_t led_state = -1;
+
+void show_stage(chassis::mode value) noexcept
+{
+    switch (value)
+    {
+        case chassis::mode::current: // 台架速度环
+        {
+            (void)led::on(led::color::blue);
+            break;
+        }
+
+        case chassis::mode::velocity: // 台架（velocity 在此兼作“台架”标记）
+        {
+
+            (void)led::on(led::color::blue);
+            break;
+        }
+        case chassis::mode::wheel: // 整车
+        {
+            (void)led::on(led::color::green);
+            break;
+        }
+        case chassis::mode::relax: // relax
+            (void)led::on(led::color::white);
+            break;
+        default:
+        {
+            (void)led::on(led::color::red);
+            break;
+        }
+    }
+}
 
 void run_control(ULONG)
 {
     // 输入源二选一：DBUS 接收机走本文件的快照，PS2 手柄由 ps2_remote 模块自带线程。
     remotes::reading (*const read_input)(uint32_t&, bool&) =
         tuning::remote_use_ps2 ? ps2_remote::fetch : fetch;
+
     uint8_t bench = 0;
-    bool last_button = false; // 底盘bench模式
+    chassis::mode latched = chassis::mode::relax;
 
-    bool servo_mode = true;
-    bool last_select = false; // 舵机测试模式
+    // 机械臂：整臂 / 单舵机
+    bool whole_arm = true;
+    uint8_t arm_index = 0;
 
-    chassis::mode now_mode = chassis::mode::relax;
-    chassis::mode last_mode = chassis::mode::relax;
+    float arm_x = tuning::arm.x0_mm;
+    float arm_y = tuning::arm.y0_mm;
+    arm::pose pose{};
+    bool have_pose = false;
+    float joint_angle[servo_count]{tuning::servos[0].zero_angle_rad,
+        tuning::servos[1].zero_angle_rad};
+
+    uint16_t last_buttons = 0;
+    led_state ui{};
+
+    update_led(ui, latched, whole_arm, HAL_GetTick());
 
     for (;;)
     {
         uint32_t stamp = 0;
         bool valid = false;
-        const auto remote = read_input(stamp, valid);
+        const auto remote = read_input(stamp, valid); // remote读数
         const uint32_t now = HAL_GetTick();
         const bool online = valid && now - stamp <= user_config::remoter::offline_timeout_ms;
-        const bool select_down = online && ((remote.buttons & ps2_remote::button_select) != 0);
+        const uint16_t buttons = online ? remote.buttons : 0;
+        const uint16_t pressed = static_cast<uint16_t>(buttons & ~last_buttons); // 新按下的
 
-        if (select_down && !last_select)
+        // ── 底盘：L1 循环 relax -> 台架 -> 整车 -> relax ────────────────────
+        if ((pressed & ps2_remote::button_l1) != 0)
         {
-            // 按一次 Select 在舵机测试模式和原底盘模式之间切换。
-            servo_mode = !servo_mode;
-        }
-        last_select = select_down;
-
-        now_mode = chassis::mode::relax;
-        last_mode = now_mode;
-        chassis::target target{};
-        if (online && servo_mode)
-        {
-            for (const auto& output : tuning::servos)
-            {
-                if (servo::set_normalized(output, remote.wheel) != pnxtypes::status::ok)
-                {
-                    Error_Handler();
-                    return;
-                }
-            }
-
-            // 舵机测试时明确让底盘进入 relax，不改变底盘控制接口。
+            latched = (latched == chassis::mode::relax)      ? chassis::mode::velocity
+                      : (latched == chassis::mode::velocity) ? chassis::mode::wheel
+                                                             : chassis::mode::relax;
             bench = 0;
-            now_mode = chassis::mode::relax;
-            last_mode = now_mode;
-            target = {};
-            last_button = remote.button;
         }
-        // else if (servo_mode)
-        // {
-        //     for (const auto& output : tuning::servos)
-        //     {
-        //         if (servo::set_pulse_width_us(output, 1000) != pnxtypes::status::ok)
-        //         {
-        //             Error_Handler();
-        //             return;
-        //         } // 现在下电的时候全是0°
-        //         tx_thread_sleep(1000);
-        //         if (servo::set_pulse_width_us(output, 1500) != pnxtypes::status::ok)
-        //         {
-        //             Error_Handler();
-        //             return;
-        //         }
-        //         tx_thread_sleep(1000);
-        //         // if (servo::set_pulse_width_us(output, 1600) != pnxtypes::status::ok)
-        //         // {
-        //         //     Error_Handler();
-        //         //     return;
-        //         // }
-        //         // tx_thread_sleep(1000);
-        //     }
 
-        //     // 舵机测试时明确让底盘进入 relax，不改变底盘控制接口。
-        //     bench = 0;
-        //     mode = chassis::mode::relax;
-        //     target = {};
-        //     last_button = remote.button;
-        // }
-        else if (online && !servo_mode)
+        // ── 台架：L2 切换待测电机 ──────────────────────────────────────────
+        if ((pressed & ps2_remote::button_l2) != 0 && latched == chassis::mode::velocity)
         {
-            if ()
+            bench = static_cast<uint8_t>((bench + 1) % tuning::wheel_count);
+        }
+
+        // ── 机械臂：R1 切整臂/单舵机，R2 单舵机模式下换舵机 ────────────────
+        if ((pressed & ps2_remote::button_r1) != 0)
+        {
+            whole_arm = !whole_arm;
+
+            // 进单舵机模式时接管当前姿态，否则第一下会把臂拽回中位。
+            if (!whole_arm && have_pose)
             {
-                if (remote.left_sw == remotes::sw_state::mid) // 左位档位mid
+                joint_angle[0] = pose.q1;
+                joint_angle[1] = pose.theta2;
+            }
+        }
+
+        if ((pressed & ps2_remote::button_r2) != 0 && !whole_arm)
+        {
+            arm_index = static_cast<uint8_t>((arm_index + 1) % servo_count);
+        }
+
+        // ── 底盘指令 ──────────────────────────────────────────────────────
+        chassis::mode now_mode = chassis::mode::relax;
+        chassis::target target{};
+
+        if (online && latched != chassis::mode::relax)
+        {
+            if (latched == chassis::mode::velocity) // 台架：速度环
+            {
+                now_mode = chassis::mode::velocity;
+                target.velocity = remote.wheel * tuning::bench_max_velocity;
+            }
+            else // 整车：麦轮解算
+            {
+                now_mode = chassis::mode::wheel;
+                target.vx = remote.right_x * tuning::body_max_velocity;
+                target.vy = remote.right_y * tuning::body_max_velocity;
+                target.omega = remote.left_x * tuning::body_max_omega;
+            }
+        }
+
+        // ── 机械臂：与底盘模式正交，始终响应 ──────────────────────────────
+        if (online)
+        {
+            const bool up = (pressed & ps2_remote::button_up) != 0;
+            const bool down = (pressed & ps2_remote::button_down) != 0;
+            const bool left = (pressed & ps2_remote::button_left) != 0;
+            const bool right = (pressed & ps2_remote::button_right) != 0;
+
+            if (whole_arm)
+            {
+                float nx = arm_x;
+                float ny = arm_y;
+                bool moved = false;
+                const float step = tuning::arm.step_mm;
+
+                if (up) //////！！！这里要加最大限制
                 {
-                    // 台架：按钮轮换待测电机，右拨杆选电流还是速度环。
-                    if (remote.button && !last_button)
-                    {
-                        bench = static_cast<uint8_t>((bench + 1) % tuning::wheel_count); // 电机循环
-                    }
-                    mode = remote.right_sw == remotes::sw_state::low
-                               ? chassis::mode::current // 右位选模式
-                               : chassis::mode::velocity;
-                    target.current = remote.wheel * tuning::bench_max_current;
-                    target.velocity = remote.wheel * tuning::bench_max_velocity;
+                    ny += step;
+                    moved = true;
                 }
-                else if (remote.left_sw == remotes::sw_state::up)
+                if (down)
                 {
-                    mode = chassis::mode::wheel;
-                    target.vx = remote.right_x * tuning::body_max_velocity;
-                    target.vy = remote.right_y * tuning::body_max_velocity;
-                    target.omega = remote.left_x * tuning::body_max_omega;
+                    ny -= step;
+                    moved = true;
                 }
-                else
+                if (left)
                 {
-                    bench = 0; // 低档＝总停，下一次进台架从 1 号电机开始。
+                    nx -= step;
+                    moved = true;
+                }
+                if (right)
+                {
+                    nx += step;
+                    moved = true;
+                }
+
+                arm::pose solved{};
+                if (moved && solve_and_write(nx, ny, solved))
+                {
+                    arm_x = nx; // 更新arm_x，arm_y，pose，have_pose全局数据
+                    arm_y = ny;
+                    pose = solved;
+                    have_pose = true;
+                }
+                // 解不出：目标不推进，臂停在原地等下一帧。
+            }
+            else
+            {
+                const float step = tuning::calib_step_deg * 0.01745329f;
+                bool jogged = false;
+
+                if (up)
+                {
+                    joint_angle[arm_index] += step;
+                    jogged = true;
+                }
+                if (down)
+                {
+                    joint_angle[arm_index] -= step;
+                    jogged = true;
+                }
+
+                if (jogged)
+                {
+                    (void)servo::set_angle(tuning::servos[arm_index], joint_angle[arm_index]);
                 }
             }
-            last_button = remote.button;
         }
+
+        update_led(ui, latched, whole_arm, now);
 
         chassis::select(bench);
-        chassis::set(mode);
+        chassis::set(now_mode);
         chassis::command(target);
         chassis::update();
+        last_buttons = buttons;
         tx_thread_sleep(1);
     }
 }

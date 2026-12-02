@@ -116,10 +116,12 @@ status init() noexcept
     for (uint8_t i = 0; i < tuning::wheel_count; ++i)
     {
         auto& item = wheels[i];
+
+        auto& pid = tuning::speed_pid[i];
         item.speed_pid.mode = pid_mode;
-        item.speed_pid.max_out = tuning::speed_max_output;
-        item.speed_pid.max_iout = tuning::speed_max_iout;
-        item.speed_pid.tune(tuning::speed_kp, tuning::speed_ki, tuning::speed_kd);
+        item.speed_pid.max_out = pid.max_output;
+        item.speed_pid.max_iout = pid.max_iout;
+        item.speed_pid.tune(pid.kp, pid.ki, pid.kd);
         item.motor_mode = motor::mode::relax;
         if (!drivetrain.register_motor(item, tuning::drive_slot,
                 static_cast<uint16_t>(tuning::feedback_base + i)))

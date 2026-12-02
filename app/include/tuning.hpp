@@ -34,17 +34,27 @@ inline constexpr float direction[wheel_count]{1.0f, -1.0f, 1.0f, -1.0f}; // 修�
 // 速度环初值。给定是轮侧角速度 rad/s，输出是 C610 电流计数（±10000 对应 ±10 A）。
 // kp=0.1 在 rad/s 量纲下等于没给：10 rad/s 的误差只出 1 个计数，电机不会转。
 // 200 是起步值：误差 10 rad/s 出 2000 计数（2 A，正好被下面的 20% 限幅截住）。
-inline constexpr float speed_kp = 200.0f;
-inline constexpr float speed_ki = 0.0f;
-inline constexpr float speed_kd = 0.0f;
+struct speed_pid_config
+{
+    float kp = 200.0f;
+    float ki = 0.0f;
+    float kd = 0.0f;
+    float max_output = 2000.0f; // 电流计数 ±10000 对应 ±10 A，20% 电流
+    float max_iout = 300.0f;    // 积分限幅 ±3 A
+};
+
+inline constexpr speed_pid_config speed_pid[wheel_count]{
+    {200.0f, 0.0f, 0.0f, 2000.0f, 300.0f}, // 左前
+    {200.0f, 0.0f, 0.0f, 2000.0f, 300.0f}, // 右前
+    {200.0f, 0.0f, 0.0f, 2000.0f, 300.0f}, // 左后
+    {200.0f, 0.0f, 0.0f, 2000.0f, 300.0f}  // 右后
+};
 // 首版只放 20% 电流：台架确认方向和响应后再改回 10000。
-inline constexpr float speed_max_output = 2000.0f;
-inline constexpr float speed_max_iout = 300.0f;
 
 // 台架指令幅值：遥控摇杆满量程对应的给定。
 inline constexpr float bench_max_current = 3000.0f; // 空载试转先给 30% 电流
-inline constexpr float bench_max_velocity = 10.0f;  // rad/s，约 95 rpm 输出轴，台架不要给太高
-inline constexpr float body_max_velocity = 1.0f;    // 整车平移 m/s
+inline constexpr float bench_max_velocity = 5.0f;   // rad/s，约 95 rpm 输出轴，台架不要给太高
+inline constexpr float body_max_velocity = 2.0f;    // 整车平移 m/s
 inline constexpr float body_max_omega = 3.0f;       // 整车自转 rad/s
 
 // ── 遥控选型 ─────────────────────────────────────────────────────────────
@@ -63,11 +73,28 @@ inline constexpr uint32_t ps2_cs_setup_us = 10;
 
 // TIM1 周期由 F407 的 CubeMX 配置统一设置；这里只配置各舵机脉宽范围。
 inline constexpr servo::config servos[] = {
-    {bsp::peripherals::tim1, bsp::pwm::channel::ch1, 500, 2500,
-        servo::servo_role::base}, // 黑色mg996,180°，脉宽500 ~2500us {bsp::peripherals::tim1,
-    {bsp::peripherals::tim1, bsp::pwm::channel::ch2, 1000, 1500,
-        servo::servo_role::gripper} // SG90,夹爪，脉宽500~2500us
-    //{bsp}};
+    {bsp::peripherals::tim1, bsp::pwm::channel::ch1, 500, 2500, servo::servo_role::base, 1.5707964f,
+        1500.0f, 636.6f}, // 大臂：水平时为中位
+    {bsp::peripherals::tim1, bsp::pwm::channel::ch2, 500, 2500, servo::servo_role::elbow, 0.0f,
+        1500.0f, 636.6f}, // 小臂：指向 +x 时为中位
 
 };
+
+inline constexpr float calib_step_deg = 0.5f; // 单舵机微调步长,度
+
+struct arm_config
+{
+    float l1_mm = 150.0f;       // 大臂 O->E
+    float l3_mm = 150.0f;       // 长臂 E->P
+    float c_rad = 2.0943951f;   // theta2 = phi + C，装配后标定（先给 120deg）
+    float step_mm = 5.0f;       // 方向键步长
+    float reach_min_mm = 20.0f; // 软限位，避开原点和奇异
+    float reach_max_mm = 290.0f;
+    float x0_mm = 0.0f; // 上电目标
+    float y0_mm = 150.0f;
+    bool elbow_up = true;
+};
+
+inline constexpr arm_config arm{};
+
 } // namespace tuning
