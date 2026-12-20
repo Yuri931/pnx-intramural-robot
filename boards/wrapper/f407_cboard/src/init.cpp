@@ -80,6 +80,7 @@ static void board_init_spi2(void)
 
 int main(void)
 {
+
     HAL_Init();
     SystemClock_Config();
     MX_GPIO_Init();

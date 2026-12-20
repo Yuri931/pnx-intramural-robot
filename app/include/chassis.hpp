@@ -33,4 +33,7 @@ void command(const target& value) noexcept;
 
 // 1 kHz 调用：按当前模式下发给定、跑速度环 PID、发送 0x200 控制帧。
 void update() noexcept;
+
+// 由四轮输出轴角速度反解车速。任何轮未收到反馈、掉线或超时都返回 false。
+bool measure(target& value, uint32_t max_age_ms) noexcept;
 } // namespace chassis

@@ -24,6 +24,7 @@ inline constexpr uint16_t button_down = 0x0040;
 inline constexpr uint16_t button_left = 0x0080;
 inline constexpr uint16_t button_triangle = 0x1000;
 inline constexpr uint16_t button_circle = 0x2000;
+inline constexpr uint16_t button_cross = 0x4000;
 
 pnxtypes::status start(uint32_t priority) noexcept;
 

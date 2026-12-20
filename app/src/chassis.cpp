@@ -1,4 +1,5 @@
 #include "chassis.hpp"
+#include "main.h"
 
 #include "bsp_can.hpp"
 #include "bsp_dwt.hpp"
@@ -13,6 +14,9 @@ namespace
 using pnxtypes::status;
 
 motor::dji::m2006 wheels[tuning::wheel_count]{};
+// CAN 回调记录实际到达时间，避免线程被延迟时用循环次数低估反馈年龄。
+uint32_t last_rx[tuning::wheel_count]{};
+bool seen[tuning::wheel_count]{};
 uint8_t active = 0; // 单轮台架测试
 chassis::mode selected = chassis::mode::relax;
 chassis::target requested{};
@@ -39,16 +43,26 @@ void receive(bsp::can::handle, const bsp::can::rx_frame& frame) noexcept
     {
         return;
     }
-    // 中断上下文写入反馈，1 kHz 线程只读同一批 32 字节对齐的标量，不需要额外加锁；
-    // 编码器累加只在中断里做，避免多写入者。
-    (void)drivetrain.receive(tuning::drive_slot, static_cast<uint16_t>(frame.id & 0x7FFU),
-        frame.data);
+    if (frame.id < tuning::feedback_base || frame.id >= tuning::feedback_base + tuning::wheel_count)
+    {
+        return;
+    }
+    if (drivetrain.receive(tuning::drive_slot, static_cast<uint16_t>(frame.id), frame.data))
+    {
+        const auto i = frame.id - tuning::feedback_base;
+        last_rx[i] = HAL_GetTick();
+        seen[i] = true;
+    }
 }
 
 void relax_all() noexcept
 {
     for (auto& item : wheels)
     {
+        if (item.motor_mode != motor::mode::relax)
+        {
+            item.speed_pid.clear();
+        }
         item.motor_mode = motor::mode::relax;
         item.cmd.current = 0;
         item.cmd.velocity = 0.0f;
@@ -152,6 +166,41 @@ void command(const target& value) noexcept
     requested = value;
 }
 
+bool measure(target& value, uint32_t max_age_ms) noexcept
+{
+    static_assert(tuning::wheel_count == 4);
+    value = {};
+    float v[4]{};
+    bool ok = true;
+    // 关中断只覆盖快照。四个速度已是轮侧 rad/s，不能再除 36。
+    const auto mask = __get_PRIMASK();
+    __disable_irq();
+    const uint32_t now = HAL_GetTick();
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        v[i] = wheels[i].fdb.velocity;
+        if (!seen[i] || now - last_rx[i] > max_age_ms ||
+            wheels[i].motor_state != motor::state::online)
+        {
+            ok = false;
+        }
+    }
+    __set_PRIMASK(mask);
+    if (!ok)
+    {
+        return false;
+    }
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        v[i] *= tuning::direction[i] * tuning::wheel_radius;
+    }
+    const float k = tuning::half_length + tuning::half_width;
+    value.vx = (v[0] + v[1] + v[2] + v[3]) * 0.25f;
+    value.vy = (-v[0] + v[1] + v[2] - v[3]) * 0.25f;
+    value.omega = (-v[0] + v[1] - v[2] + v[3]) * 0.25f / k;
+    return true;
+}
+
 void update() noexcept
 {
     if (selected == mode::wheel)
@@ -179,6 +228,9 @@ void update() noexcept
         if (item.motor_state != motor::state::online)
         {
             item.motor_mode = motor::mode::relax;
+            item.speed_pid.clear();
+            // manager 已经算过 output，单改 mode 不会让本次 CAN 帧归零。
+            (void)item.update();
         }
     }
     drivetrain.transmit(static_cast<uint32_t>(bsp::dwt::timeline_us()));

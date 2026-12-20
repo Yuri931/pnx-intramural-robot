@@ -39,7 +39,7 @@ inline constexpr auto ps2_spi = bsp::spi::handle::spi1;
 #elif defined(STM32F407xx)
 #define USER_AHRS_DEVICE 1
 #define USER_REMOTER_DR16 1
-#define USER_REMOTER_VT03 1
+#define USER_REMOTER_VT03 0
 #define USER_REMOTER_PS2 0
 inline constexpr char ahrs_device[] = "bmi088";
 inline constexpr bool bmi088_heater_enabled = false;
@@ -47,13 +47,13 @@ inline constexpr imu::bmi088_thermal bmi088_thermal{45.0f, 0.059999999999999998f
     0.050000000000000003f, 0.043999999999999997f, 0.029000000000000001f, 0.040000000000000001f,
     650.0f, 0.080000000000000002f, 10.0f, 900.0f};
 inline constexpr bsp::can::config dmimu_can{bsp::can::handle::can1, bsp::can::id_type::standard};
-inline constexpr auto rfid_uart = bsp::peripherals::usart1;
+inline constexpr auto rfid_uart = bsp::peripherals::usart6;
 inline constexpr buzzer::config rfid_buzzer{bsp::peripherals::tim4,
     bsp::pwm::channel::ch3, 333,
     100, 100};
 inline constexpr auto referee_uart = bsp::usart::config{};
 inline constexpr bool remoter_dr16_enabled = true;
-inline constexpr bool remoter_vt03_enabled = true;
+inline constexpr bool remoter_vt03_enabled = false;
 inline constexpr bool remoter_ps2_enabled = false;
 inline constexpr auto ui_uart = bsp::usart::config{};
 inline constexpr auto dr16_uart = bsp::peripherals::usart3;

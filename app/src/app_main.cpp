@@ -1,10 +1,11 @@
 #include "chassis.hpp"
+#include "vision.hpp"
 #include "tuning.hpp"
 
 #include "bsp_dwt.hpp"
-#include "bsp_usart.hpp"
+
 #include "main.h"
-#include "memory.hpp"
+
 #include "ps2_remote.hpp"
 #include "remoter.hpp"
 #include "tx_api.h"
@@ -16,61 +17,22 @@
 #include "led.hpp"
 #include "arm.hpp"
 #include <cstring>
+#include "arm_bench.hpp"
+
+volatile bool whole_arm = true;
+volatile uint8_t arm_index = 0;
+
+volatile float arm_x = tuning::arm.x0_mm;
+volatile float arm_y = tuning::arm.y0_mm;
 
 namespace
 {
 constexpr uint32_t remote_priority = 4;
 constexpr uint32_t control_priority = 5;
-constexpr ULONG remote_stack_size = 2048;
-constexpr ULONG control_stack_size = 2048;
-constexpr uint32_t pending_capacity = 128;
-constexpr uint32_t window_capacity = remotes::dr16::frame_size * 2;
-
-TX_THREAD remote_thread{};
+constexpr ULONG control_stack_size = 4096;
 TX_THREAD control_thread{};
-alignas(8) uint8_t remote_stack[remote_stack_size]{};
+
 alignas(8) uint8_t control_stack[control_stack_size]{};
-
-memory::buffer<64> dr16_dma RAM_D1_BSS;
-volatile uint8_t pending[pending_capacity]{};
-volatile uint32_t pending_count = 0;
-
-remotes::reading snapshot{};
-uint32_t snapshot_ms = 0;
-bool snapshot_valid = false;
-
-void collect(bsp::usart::handle, uint8_t* bytes, uint32_t size) noexcept
-{
-    if (bytes == nullptr || size > pending_capacity - pending_count)
-    {
-        return;
-    }
-    for (uint32_t i = 0; i < size; ++i)
-    {
-        pending[pending_count++] = bytes[i];
-    }
-}
-
-void publish(const remotes::reading& value, uint32_t now) noexcept
-{
-    TX_INTERRUPT_SAVE_AREA
-    TX_DISABLE
-    snapshot = value;
-    snapshot_ms = now;
-    snapshot_valid = true;
-    TX_RESTORE
-}
-
-remotes::reading fetch(uint32_t& now, bool& valid) noexcept
-{
-    TX_INTERRUPT_SAVE_AREA
-    TX_DISABLE
-    const auto value = snapshot;
-    now = snapshot_ms;
-    valid = snapshot_valid;
-    TX_RESTORE
-    return value;
-}
 
 constexpr uint8_t servo_count =
     static_cast<uint8_t>(sizeof(tuning::servos) / sizeof(tuning::servos[0]));
@@ -84,7 +46,8 @@ struct led_state
     bool valid = false;
 };
 
-void show_stage(chassis::mode value) noexcept; 
+void show_stage(chassis::mode value) noexcept;
+
 void update_led(led_state& state, chassis::mode stage, bool steady, uint32_t now) noexcept
 {
     // steady = 整臂模式：常亮；否则以 250 ms 半周期闪。
@@ -109,135 +72,57 @@ void update_led(led_state& state, chassis::mode stage, bool steady, uint32_t now
     }
 }
 
-
-
 bool solve_and_write(float x, float y, arm::pose& out) noexcept
 {
+    // 1. 工作半径限制
     const float r = std::sqrt(x * x + y * y);
     if (r > tuning::arm.reach_max_mm || r < tuning::arm.reach_min_mm)
     {
         return false;
     }
 
+    // 2. 逆解
     if (!arm::inverse(x, y, tuning::arm.l1_mm, tuning::arm.l3_mm, tuning::arm.c_rad,
             tuning::arm.elbow_up, out))
     {
         return false;
     }
 
-    if (servo::set_angle(tuning::servos[0], out.q1) != pnxtypes::status::ok)
+    // 3. 舵机限位
+    const auto& s1 = tuning::servos[0];
+    const auto& s2 = tuning::servos[1];
+
+    float pwm1 = s1.zero_pulse_us + (out.q1 - s1.zero_angle_rad) * s1.us_per_rad;
+    float pwm2 = s2.zero_pulse_us + (out.theta2 - s2.zero_angle_rad) * s2.us_per_rad;
+
+    if (pwm1 < s1.min_pulse_us || pwm1 > s1.max_pulse_us || pwm2 < s2.min_pulse_us ||
+        pwm2 > s2.max_pulse_us)
     {
         return false;
     }
-    return servo::set_angle(tuning::servos[1], out.theta2) == pnxtypes::status::ok;
+
+    // 4. 输出舵机
+    if (servo::set_angle(s1, out.q1) != pnxtypes::status::ok)
+    {
+        return false;
+    }
+
+    return servo::set_angle(s2, out.theta2) == pnxtypes::status::ok;
 }
 
 pnxtypes::status init_servos() noexcept
 {
     for (const auto& output : tuning::servos)
     {
-        if (output.role == servo::servo_role::gripper)
+        auto result = servo::start(output, static_cast<uint32_t>(output.zero_pulse_us));
+
+        if (result != pnxtypes::status::ok)
         {
-            const auto result = servo::start(output, 1000);
-            if (result != pnxtypes::status::ok)
-            {
-                return result;
-            }
-        }
-        else if (output.role == servo::servo_role::base)
-        {
-            const uint32_t center_us = (output.min_pulse_us + output.max_pulse_us) / 2;
-            const auto result = servo::start(output, center_us);
-            if (result != pnxtypes::status::ok)
-            {
-                return result;
-            }
-        }
-        else if (output.role == servo::servo_role::elbow)
-        {
-            const uint32_t center_us = (output.min_pulse_us + output.max_pulse_us) / 2;
-            const auto result = servo::start(output, center_us);
-            if (result != pnxtypes::status::ok)
-            {
-                return result;
-            }
-        }
-        else
-        {
-            return pnxtypes::status::invalid_arg;
+            return result;
         }
     }
     return pnxtypes::status::ok;
 }
-
-// DBUS 没有帧头，只能滑动找 18 字节的合法帧：解码器会检查五个通道落在 1024±660、
-// 两个开关不为 0，错位窗口几乎必然被拒。
-
-void run_remote(ULONG)
-{
-    using pnxtypes::status;
-    const auto port = user_config::dr16_uart.instance;
-    auto result = bsp::usart::configure(port, user_config::dr16_line);
-    if (result == status::ok)
-    {
-        // 遥控接收口只有 RX DMA（C 板是 USART3），发送走阻塞模式即可。
-        const auto method =
-            user_config::dr16_uart.dma.tx ? bsp::usart::mode::dma : bsp::usart::mode::block;
-        result = bsp::usart::init(user_config::dr16_uart, method);
-    }
-    if (result == status::ok)
-    {
-        result =
-            bsp::usart::start_rx_to_idle(port, dr16_dma, bsp::usart::rx_callback::bind<collect>());
-    }
-    if (result != status::ok)
-    {
-        return; // 串口没起来：不再发布新帧，控制线程按失联处理。
-    }
-
-    uint8_t window[window_capacity]{};
-    uint32_t length = 0;
-    for (;;)
-    {
-        uint8_t bytes[pending_capacity]{};
-        uint32_t count = 0;
-        {
-            TX_INTERRUPT_SAVE_AREA
-            TX_DISABLE
-            count = pending_count;
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                bytes[i] = pending[i];
-            }
-            pending_count = 0;
-            TX_RESTORE
-        }
-
-        uint8_t scratch[window_capacity + pending_capacity]{};
-        std::memcpy(scratch, window, length);
-        std::memcpy(scratch + length, bytes, count);
-        uint32_t total = length + count;
-        uint32_t offset = 0;
-        while (total - offset >= remotes::dr16::frame_size)
-        {
-            remotes::reading decoded{};
-            if (remotes::dr16::decode(scratch + offset, remotes::dr16::frame_size, decoded) ==
-                status::ok)
-            {
-                publish(decoded, HAL_GetTick());
-                offset += remotes::dr16::frame_size;
-            }
-            else
-            {
-                ++offset;
-            }
-        }
-        length = total - offset;
-        std::memcpy(window, scratch + offset, length);
-        tx_thread_sleep(1);
-    }
-}
-
 
 void show_stage(chassis::mode value) noexcept
 {
@@ -273,36 +158,60 @@ void show_stage(chassis::mode value) noexcept
 
 void run_control(ULONG)
 {
-    // 输入源二选一：DBUS 接收机走本文件的快照，PS2 手柄由 ps2_remote 模块自带线程。
-    remotes::reading (*const read_input)(uint32_t&, bool&) =
-        tuning::remote_use_ps2 ? ps2_remote::fetch : fetch;
-
     uint8_t bench = 0;
     chassis::mode latched = chassis::mode::relax;
 
     // 机械臂：整臂 / 单舵机
-    bool whole_arm = true;
-    uint8_t arm_index = 0;
 
-    float arm_x = tuning::arm.x0_mm;
-    float arm_y = tuning::arm.y0_mm;
     arm::pose pose{};
     bool have_pose = false;
     float joint_angle[servo_count]{tuning::servos[0].zero_angle_rad,
         tuning::servos[1].zero_angle_rad};
 
     uint16_t last_buttons = 0;
+    bool wait_neutral = true;
+    uint32_t last_auto_ms = 0;
     led_state ui{};
 
     update_led(ui, latched, whole_arm, HAL_GetTick());
 
     for (;;)
     {
+        chassis::mode now_mode = chassis::mode::relax;
+        chassis::target target{};
+        // RFID
+        if (vision::update(!remotes::enabled(), now_mode, target))
+        {
+            latched = chassis::mode::relax;
+            bench = 0;
+            last_buttons = 0;
+            wait_neutral = true;
+            last_auto_ms = HAL_GetTick();
+            update_led(ui, now_mode, false, last_auto_ms);
+            chassis::set(now_mode);
+            chassis::command(target);
+            chassis::update();
+            tx_thread_sleep(1);
+            continue;
+        }
+
         uint32_t stamp = 0;
         bool valid = false;
-        const auto remote = read_input(stamp, valid); // remote读数
+        const auto remote = ps2_remote::fetch(stamp, valid); // remote读数
         const uint32_t now = HAL_GetTick();
-        const bool online = valid && now - stamp <= user_config::remoter::offline_timeout_ms;
+        const bool fresh = valid && now - stamp <= user_config::remoter::offline_timeout_ms;
+        // 上电、手柄重连、自动结束后先等新样本回中，再允许新的按键沿。
+        if (!fresh)
+        {
+            wait_neutral = true;
+            latched = chassis::mode::relax;
+        }
+        if (fresh && now - last_auto_ms > 120 && remote.buttons == 0 && remote.right_x == 0 &&
+            remote.right_y == 0 && remote.left_x == 0)
+        {
+            wait_neutral = false;
+        }
+        const bool online = fresh && !wait_neutral && remotes::enabled();
         const uint16_t buttons = online ? remote.buttons : 0;
         const uint16_t pressed = static_cast<uint16_t>(buttons & ~last_buttons); // 新按下的
 
@@ -340,9 +249,6 @@ void run_control(ULONG)
         }
 
         // ── 底盘指令 ──────────────────────────────────────────────────────
-        chassis::mode now_mode = chassis::mode::relax;
-        chassis::target target{};
-
         if (online && latched != chassis::mode::relax)
         {
             if (latched == chassis::mode::velocity) // 台架：速度环
@@ -362,6 +268,7 @@ void run_control(ULONG)
         // ── 机械臂：与底盘模式正交，始终响应 ──────────────────────────────
         if (online)
         {
+            vision::manual_claw(pressed, now);
             const bool up = (pressed & ps2_remote::button_up) != 0;
             const bool down = (pressed & ps2_remote::button_down) != 0;
             const bool left = (pressed & ps2_remote::button_left) != 0;
@@ -386,12 +293,12 @@ void run_control(ULONG)
                 }
                 if (left)
                 {
-                    nx -= step;
+                    nx += step;
                     moved = true;
                 }
                 if (right)
                 {
-                    nx += step;
+                    nx -= step;
                     moved = true;
                 }
 
@@ -442,6 +349,9 @@ void run_control(ULONG)
 
 extern "C" void app_start()
 {
+    // arm_bench::start();
+    // return;
+
     (void)bsp::dwt::init();
     if (chassis::init() != pnxtypes::status::ok)
     {
@@ -454,22 +364,17 @@ extern "C" void app_start()
         Error_Handler();
         return;
     }
-    // 输入设备二选一：PS2 手柄（模块自带采集线程）或 DBUS 接收机（本文件跑 UART 线程）。
-    if (tuning::remote_use_ps2)
-    {
-        if (ps2_remote::start(remote_priority) != pnxtypes::status::ok)
-        {
-            Error_Handler();
-            return;
-        }
-    }
-    else if (tx_thread_create(&remote_thread, const_cast<CHAR*>("remote"), run_remote, 0,
-                 remote_stack, sizeof(remote_stack), remote_priority, remote_priority,
-                 TX_NO_TIME_SLICE, TX_AUTO_START) != TX_SUCCESS) // PS2 手柄线程
+    if (vision::init() != pnxtypes::status::ok)
     {
         Error_Handler();
         return;
     }
+    if (ps2_remote::start(remote_priority) != pnxtypes::status::ok)
+    {
+        Error_Handler();
+        return;
+    }
+
     if (tx_thread_create(&control_thread, const_cast<CHAR*>("chassis"), run_control, 0,
             control_stack, sizeof(control_stack), control_priority, control_priority,
             TX_NO_TIME_SLICE, TX_AUTO_START) != TX_SUCCESS)
