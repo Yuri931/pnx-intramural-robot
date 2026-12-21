@@ -141,16 +141,35 @@ struct link
     uint32_t retries = 0;
     uint32_t feedback_time = 0;
 
+    uint32_t mode_ack_count = 0;  // 收到的有效模式 ACK 次数
+    uint32_t event_ack_count = 0; // 收到的有效事件 ACK 次数
+    uint32_t speed_tx_count = 0;  // 成功提交发送的速度反馈次数
+
     void confirm(const uint8_t* data)
     {
         const auto id = get16(data);
-        if (id == 0x11)
+        const uint8_t ack_seq = data[2];
+
+        // 视觉确认模式切换
+        if (id == 0x0011)
         {
-            mode.confirm(data[2]);
+            if (mode.active && mode.sent && mode.seq == ack_seq)
+            {
+                ++mode_ack_count;
+            }
+
+            mode.confirm(ack_seq);
         }
-        if (id == 0x13)
+
+        // 视觉确认事件上报
+        if (id == 0x0013)
         {
-            event.confirm(data[2]);
+            if (event.active && event.sent && event.seq == ack_seq)
+            {
+                ++event_ack_count;
+            }
+
+            event.confirm(ack_seq);
         }
     }
 
@@ -216,6 +235,7 @@ struct link
             {
                 ++next;
                 feedback_time = now;
+                ++speed_tx_count; // 新增：统计速度发送次数
             }
         }
     }

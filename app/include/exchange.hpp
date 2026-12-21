@@ -70,11 +70,20 @@ struct exchange
         {
             return;
         }
-        if (!motors_ok || now - start_ms >= 60000)
+
+        // 仅限无 CAN、无底盘动力的串口联调
+        constexpr bool uart_test = true;
+
+        if (!uart_test && (!motors_ok || now - start_ms >= 60000))
         {
             fail();
             return;
         }
+        // if (!motors_ok || now - start_ms >= 60000)
+        // {
+        //     fail();
+        //     return;
+        // }
         if (!timed_out && now - (live ? speed_ms : start_ms) > 100)
         {
             ++timeouts;

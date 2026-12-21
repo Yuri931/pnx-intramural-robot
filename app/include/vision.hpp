@@ -11,10 +11,10 @@ inline constexpr auto uart = bsp::peripherals::usart1;
 
 // 首次联调先只看帧和轮速。按本车空载实测结果填入微秒数，再启动夹爪。
 // 独立于 tuning::servos，防止单关节调试模式选中夹爪。
-inline constexpr bool claw_enabled = false;
-inline constexpr uint32_t open_us = 0;
-inline constexpr uint32_t closed_us = 0;
-inline constexpr uint32_t closing_ms = 450;
+inline constexpr bool claw_enabled = true;
+inline constexpr uint32_t open_us = 1700;
+inline constexpr uint32_t closed_us = 1000;
+inline constexpr uint32_t closing_ms = 350;
 inline constexpr uint32_t opening_ms = 350;
 inline constexpr servo::config claw{bsp::peripherals::tim1, bsp::pwm::channel::ch3, 500, 2500,
     servo::servo_role::gripper, 0, 0, 0};
@@ -37,7 +37,7 @@ extern uint32_t tx_errors;
 extern uint32_t claw_errors;
 
 pnxtypes::status init() noexcept;
-void manual_claw(uint16_t pressed, uint32_t now) noexcept;
+void manual_claw(uint16_t pressed, uint16_t held, uint32_t now) noexcept;
 
 // 每个控制周期调用一次。返回 true 时必须跳过全部手动控制，含机械臂和模式键。
 bool update(bool automatic, chassis::mode& mode, chassis::target& target) noexcept;

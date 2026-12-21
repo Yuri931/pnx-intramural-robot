@@ -51,6 +51,9 @@ inline constexpr float bench_max_velocity = 5.0f;   // rad/s，约 95 rpm 输出
 inline constexpr float body_max_velocity = 0.50f;   // 整车平移 m/s
 inline constexpr float body_max_omega = 1.50f;      // 整车自转 rad/s
 
+inline constexpr float body_linear_decel = 1.0f;  // 平移减速 m/s²
+inline constexpr float body_angular_decel = 3.0f; // 自转减速 rad/s²
+
 // 引脚对应：SCK=PB13、MISO=PB14、MOSI=PB15、CS=PB12（SPI2_NSS 当普通输出用）。
 inline constexpr auto ps2_spi = bsp::spi::handle::spi2;
 inline constexpr bsp::gpio::config ps2_cs{bsp::gpio::port::b, 12, bsp::active_level::low};
@@ -85,6 +88,10 @@ struct arm_config
     float y_min_mm = -290.0f;
     float y_max_mm = 290.0f;
     uint32_t step_period_ms = 100; // 按住方向键时，每 100 ms 走一步
+    uint32_t reset_base_us = 1500; // 复位
+    uint32_t reset_elbow_us = 1500;
+    uint32_t reset_step_us = 3; // 缓冲
+    uint32_t reset_period_ms = 20;
 };
 
 inline constexpr arm_config arm{};

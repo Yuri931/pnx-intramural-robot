@@ -25,6 +25,12 @@ bool closed = false;
 uint32_t closed_ms = 0;
 bool first = true;
 
+uint32_t claw_pulse_us = open_us;
+uint32_t last_claw_move_ms = 0;
+bool manual_closing = false;
+constexpr uint32_t claw_step_us = 10;
+constexpr uint32_t claw_step_period_ms = 16;
+
 memory::buffer<96> dma_rx RAM_D1_BSS;
 
 // 单生产者中断，单消费者控制线程。队列满则丢弃并使本轮自动控制失效。
@@ -71,6 +77,8 @@ bool release()
 {
     closed = false;
     loaded = false;
+    manual_closing = false;
+    claw_pulse_us = open_us;
     return write_claw(open_us);
 }
 
@@ -125,7 +133,7 @@ status init() noexcept
     return result;
 }
 
-void manual_claw(uint16_t pressed, uint32_t now) noexcept
+void manual_claw(uint16_t pressed, uint16_t held, uint32_t now) noexcept
 {
     if (!claw_enabled)
     {
@@ -135,21 +143,61 @@ void manual_claw(uint16_t pressed, uint32_t now) noexcept
     {
         (void)release();
     }
-    else if (pressed & ps2_remote::button_triangle)
+    else if (held & ps2_remote::button_triangle)
     {
-        loaded = false;
-        closed = write_claw(closed_us);
+        if (!manual_closing)
+        {
+            manual_closing = true;
+            closed = false;
+            loaded = false;
+            last_claw_move_ms = now;
+        }
+
+        if (now - last_claw_move_ms >= claw_step_period_ms)
+        {
+            if (closed_us > open_us)
+            {
+                if (claw_pulse_us + claw_step_us < closed_us)
+                {
+                    claw_pulse_us += claw_step_us;
+                }
+                else
+                {
+                    claw_pulse_us = closed_us;
+                }
+            }
+            else
+            {
+                if (claw_pulse_us > closed_us + claw_step_us)
+                {
+                    claw_pulse_us -= claw_step_us;
+                }
+                else
+                {
+                    claw_pulse_us = closed_us;
+                }
+            }
+
+            last_claw_move_ms = now;
+            closed = false;
+            loaded = false;
+            (void)write_claw(claw_pulse_us);
+        }
+    }
+    else if (manual_closing)
+    {
+        manual_closing = false;
+        closed = true;
         closed_ms = now;
+        // 不重新写 PWM，保持松开三角键前的最后脉宽
     }
     else if (pressed & (ps2_remote::button_up | ps2_remote::button_down | ps2_remote::button_left |
                            ps2_remote::button_right))
     {
-        // 确认后再动机械臂，释放点可能变化，需要重新确认；
         loaded = false;
     }
     else if ((pressed & ps2_remote::button_select) && closed && now - closed_ms >= closing_ms)
     {
-        // 无夹持传感器，必须由操作手在进区前确认物体和投放姿态。
         loaded = true;
     }
 }
@@ -220,7 +268,27 @@ bool update(bool automatic, chassis::mode& mode, chassis::target& target) noexce
         tail = (tail + 1) % slots;
     }
 
-    state.tx.send(now, ok ? &measured : nullptr, submit);
+    // state.tx.send(now, ok ? &measured : nullptr, submit);
+    constexpr bool speed_test = true;
+
+    // 手动设置需要发送给视觉的模拟速度
+    const speed test_speed{
+        0.12f,  // vx，前进速度 m/s
+        -0.23f, // vy，横移速度 m/s
+        0.34f   // omega，旋转速度 rad/s
+    };
+
+    if (speed_test)
+    {
+        // 发送模拟速度
+        state.tx.send(now, &test_speed, submit);
+    }
+    else
+    {
+        // 正常运行时发送真实编码器反馈
+        state.tx.send(now, ok ? &measured : nullptr, submit);
+    }
+
     if (automatic)
     {
         target = {};
