@@ -48,13 +48,13 @@ inline constexpr speed_pid_config speed_pid[wheel_count]{
 // 台架指令幅值：遥控摇杆满量程对应的给定。
 inline constexpr float bench_max_current = 3000.0f; // 空载试转先给 30% 电流
 inline constexpr float bench_max_velocity = 20.0f;  // rad/s，约 95 rpm 输出轴，台架不要给太高
-inline constexpr float body_max_velocity = 0.50f;   // 整车平移 m/s
-inline constexpr float body_max_omega = 3.0f;       // 整车自转 rad/s
+inline constexpr float body_max_velocity = 1.0f;    // 整车平移 m/s
+inline constexpr float body_max_omega = 1.50f;      // 整车自转 rad/s
 
-inline constexpr float body_linear_decel = 1.0f;  // 平移减速 m/s²
+inline constexpr float body_linear_decel = 1.0f;   // 平移减速 m/s²
 inline constexpr float body_angular_decel = 0.10f; // 自转减速 rad/s²
 
-// 引脚对应：SCK=PB13、MISO=PB14、MOSI=PB15、CS=PB12（SPI2_NSS 当普通输出用）。
+// 引脚对应：SCK=PB13、MISO=PB14、MOSI=PB15、CS=PB12
 inline constexpr auto ps2_spi = bsp::spi::handle::spi2;
 inline constexpr bsp::gpio::config ps2_cs{bsp::gpio::port::b, 12, bsp::active_level::low};
 
@@ -95,5 +95,49 @@ struct arm_config
 };
 
 inline constexpr arm_config arm{};
+
+// 台阶摇臂：前左 TIM8_CH1(PI5)、前右 TIM8_CH2(PI6)、小摇臂 TIM8_CH3(PI7)。
+struct stair_arm_config
+{
+    servo::config servo_cfg;
+    uint32_t home_us; // 收起位脉宽
+    uint32_t down_us; // 向下软限位脉宽
+};
+
+// ！！！下面 home_us/down_us 是占位值，必须按实机标定后修改！！！
+// 脉宽到 down_us 就是“向下到限位”，与方向本身无关：
+// down_us < home_us 表示减小脉宽是向下，down_us > home_us 表示增大脉宽是向下。
+// 如果左右大摇臂是镜像安装，两侧的 down_us 通常一个小于 1500、一个大于 1500。
+inline constexpr stair_arm_config stair_arms[] = {
+    {{bsp::peripherals::tim1, bsp::pwm::channel::ch4, 500, 2500, servo::servo_role::stair, 0.0f,
+         1500.0f, 1.0f},
+        1500, 990}, // 前左大摇臂
+    {{bsp::peripherals::tim8, bsp::pwm::channel::ch2, 500, 2500, servo::servo_role::stair, 0.0f,
+         1500.0f, 1.0f},
+        1500, 2010}, // 前右大摇臂
+    {{bsp::peripherals::tim8, bsp::pwm::channel::ch3, 500, 2500, servo::servo_role::stair, 0.0f,
+         1500.0f, 1.0f},
+        1500, 900}, // 底盘小摇臂
+};
+
+struct stair_config
+{
+    uint32_t period_ms = 20;            // 摇臂控制节拍
+    float pulse_rate_us_per_s = 350.0f; // 摇臂脉宽变化速度，us/s
+    float accel_mps2 = 0.5f;            // 自动阶段车速斜坡，m/s²
+
+    float climb_velocity = 0.15f;     // S1/S2：前臂下压、前移时的车速，m/s
+    float pull_velocity = 0.15f;      // S3/S4：小臂下压、前拉时的车速，m/s
+    float debug_velocity_max = 0.25f; // 调试模式平移限速，m/s
+    float debug_omega_max = 1.0f;     // 调试模式自转限速，rad/s
+
+    uint32_t down_timeout_ms = 3000;    // 前臂或小臂未到限位的超时
+    uint32_t retract_timeout_ms = 3000; // 归位超时
+    uint32_t press_hold_ms = 300;       // 前臂到位后保持时间
+    uint32_t advance_ms = 1500;         // 前臂保持下压继续前移的时间
+    uint32_t pull_ms = 800;             // 小臂到位后继续前拉的时间
+};
+
+inline constexpr stair_config stair{};
 
 } // namespace tuning

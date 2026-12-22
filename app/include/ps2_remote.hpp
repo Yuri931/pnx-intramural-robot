@@ -26,7 +26,7 @@ inline constexpr uint16_t button_triangle = 0x1000;
 inline constexpr uint16_t button_circle = 0x2000;
 inline constexpr uint16_t button_cross = 0x4000;
 inline constexpr uint16_t button_square = 0x8000;
-
+inline constexpr uint16_t button_start = 0x0008;
 pnxtypes::status start(uint32_t priority) noexcept;
 
 // 最近一帧。没有新帧时 valid = false，stamp 是最后一次成功解码的 HAL 毫秒。

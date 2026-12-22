@@ -19,6 +19,8 @@
 #include <cstring>
 #include "arm_bench.hpp"
 
+#include "stair.hpp"
+
 volatile bool whole_arm = true;
 volatile uint8_t arm_index = 0;
 
@@ -176,25 +178,100 @@ void run_control(ULONG)
         const uint16_t buttons = fresh && remotes::enabled() ? remote.buttons : 0;
         const uint16_t pressed = static_cast<uint16_t>(buttons & ~last_buttons); // 新按下的
 
-        // SELECT：手动 ⇄ 自动。退出后先回 relax，等摇杆和按键回中再允许手动控制。
+        // SELECT：台阶模式中退出到 off；普通模式下保持原来的视觉自动切换。
         if ((pressed & ps2_remote::button_select) != 0)
         {
-            automatic = !automatic;
-            latched = chassis::mode::relax;
-            bench = 0;
-            wait_neutral = true;
-            last_auto_ms = now;
-
-            if (!automatic)
+            if (stair::active())
             {
-                chassis::set(chassis::mode::relax);
-                chassis::command({});
-                chassis::update();
+                stair::leave();
+            }
+            else
+            {
+                automatic = !automatic;
+                latched = chassis::mode::relax;
+                bench = 0;
+                wait_neutral = true;
+                last_auto_ms = now;
+
+                if (!automatic)
+                {
+                    chassis::set(chassis::mode::relax);
+                    chassis::command({});
+                    chassis::update();
+                }
+            }
+        }
+
+        // 台阶模式：START 进入调试；调试中再按 START 启动自动。
+        if (online && (pressed & ps2_remote::button_start) != 0)
+        {
+            if (!stair::active())
+            {
+                stair::enter_debug();
+            }
+            else if (!stair::automatic() && stair::begin_auto(now))
+            {
+                wait_neutral = true;
+                last_auto_ms = now;
             }
         }
 
         chassis::mode now_mode = chassis::mode::relax;
         chassis::target target{};
+
+        // ── 台阶模式：调试手动 / 一键自动 ────────────────────────────────────
+        if (stair::active())
+        {
+            if (stair::automatic())
+            {
+                if (stair::update_auto(now, target) == stair::result::running)
+                {
+                    now_mode = chassis::mode::wheel;
+                }
+                else
+                {
+                    stair::stop_auto();
+                    target = {};
+                    wait_neutral = true;
+                    last_auto_ms = now;
+                }
+            }
+            else if (online)
+            {
+                stair::manual(buttons, now);
+                now_mode = chassis::mode::wheel;
+                target.vx = std::clamp(remote.right_x * tuning::body_max_velocity,
+                    -tuning::stair.debug_velocity_max, tuning::stair.debug_velocity_max);
+                target.vy = std::clamp(remote.right_y * tuning::body_max_velocity,
+                    -tuning::stair.debug_velocity_max, tuning::stair.debug_velocity_max);
+                target.omega = std::clamp(remote.left_x * tuning::body_max_omega,
+                    -tuning::stair.debug_omega_max, tuning::stair.debug_omega_max);
+            }
+
+            stair::debug.target_vx = target.vx;
+            stair::debug.target_vy = target.vy;
+            stair::debug.target_omega = target.omega;
+
+            update_led(ui, stair::automatic());
+            chassis::select(0);
+            chassis::set(now_mode);
+            chassis::command(target);
+            chassis::update();
+
+            chassis::target actual{};
+            const bool speed_ok = chassis::measure(actual, 30);
+            stair::debug.speed_valid = speed_ok ? 1 : 0;
+            if (speed_ok)
+            {
+                stair::debug.speed_vx = actual.vx;
+                stair::debug.speed_vy = actual.vy;
+                stair::debug.speed_omega = actual.omega;
+            }
+
+            last_buttons = buttons;
+            tx_thread_sleep(1);
+            continue;
+        }
 
         if (vision::update(automatic, now_mode, target))
         {
@@ -404,7 +481,7 @@ void run_control(ULONG)
             drive_target.vx = decelerate(drive_target.vx, target.vx, linear_delta);
             drive_target.vy = decelerate(drive_target.vy, target.vy, linear_delta);
             drive_target.omega = target.omega; // 旋转不做减速缓冲
-           // drive_target.omega = decelerate(drive_target.omega, target.omega, angular_delta);
+            // drive_target.omega = decelerate(drive_target.omega, target.omega, angular_delta);
 
             chassis::command(drive_target);
         }
@@ -436,6 +513,11 @@ extern "C" void app_start()
     }
 
     if (init_servos() != pnxtypes::status::ok) // 初始化给的是中位
+    {
+        Error_Handler();
+        return;
+    }
+    if (stair::init() != pnxtypes::status::ok)
     {
         Error_Handler();
         return;
