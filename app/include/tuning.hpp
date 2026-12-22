@@ -18,9 +18,9 @@ inline constexpr uint32_t tx_period_us = 1000;
 inline constexpr float control_period_s = 0.001f;
 
 // 机械参数：装上麦轮后实测，单位 m。
-inline constexpr float wheel_radius = 0.030f; // 车轮半径
-inline constexpr float half_length = 0.098f;  // 轮轴到车体中心纵向距离mm
-inline constexpr float half_width = 0.136f;   // 轮轴到车体中心横向距离mm
+inline constexpr float wheel_radius = 0.038f; // 车轮半径
+inline constexpr float half_length = 0.099f;  // 轮轴到车体中心纵向距离
+inline constexpr float half_width = 0.136f;   // 轮轴到车体中心横向距离
 
 // 顺序：左前、右前、左后、右后。
 inline constexpr float direction[wheel_count]{1.0f, -1.0f, 1.0f, -1.0f};
@@ -33,26 +33,26 @@ struct speed_pid_config
     float kp = 200.0f;
     float ki = 0.0f;
     float kd = 0.0f;
-    float max_output = 2000.0f; // 电流计数2 A，
+    float max_output = 3000.0f; // 电流计数3 A，
     float max_iout = 300.0f;    // 积分限幅 ±3 A
 };
 
 inline constexpr speed_pid_config speed_pid[wheel_count]{
-    {1200.0f, 300.0f, 0.0f, 2500.0f, 300.0f}, // 左前
-    {2000.0f, 300.0f, 0.0f, 2500.0f, 300.0f}, // 右前
-    {2000.0f, 100.0f, 0.0f, 2500.0f, 300.0f}, // 左后
-    {2000.0f, 100.0f, 0.0f, 2500.0f, 300.0f}  // 右后
+    {1200.0f, 300.0f, 0.0f, 3000.0f, 300.0f}, // 左前
+    {2000.0f, 300.0f, 0.0f, 3000.0f, 300.0f}, // 右前
+    {2000.0f, 100.0f, 0.0f, 3000.0f, 300.0f}, // 左后
+    {2000.0f, 100.0f, 0.0f, 3000.0f, 300.0f}  // 右后
 };
 // 首版只放 20% 电流：台架确认方向和响应后再改回 10000。
 
 // 台架指令幅值：遥控摇杆满量程对应的给定。
 inline constexpr float bench_max_current = 3000.0f; // 空载试转先给 30% 电流
-inline constexpr float bench_max_velocity = 5.0f;   // rad/s，约 95 rpm 输出轴，台架不要给太高
+inline constexpr float bench_max_velocity = 20.0f;  // rad/s，约 95 rpm 输出轴，台架不要给太高
 inline constexpr float body_max_velocity = 0.50f;   // 整车平移 m/s
-inline constexpr float body_max_omega = 1.50f;      // 整车自转 rad/s
+inline constexpr float body_max_omega = 3.0f;       // 整车自转 rad/s
 
 inline constexpr float body_linear_decel = 1.0f;  // 平移减速 m/s²
-inline constexpr float body_angular_decel = 3.0f; // 自转减速 rad/s²
+inline constexpr float body_angular_decel = 0.10f; // 自转减速 rad/s²
 
 // 引脚对应：SCK=PB13、MISO=PB14、MOSI=PB15、CS=PB12（SPI2_NSS 当普通输出用）。
 inline constexpr auto ps2_spi = bsp::spi::handle::spi2;
@@ -64,12 +64,12 @@ inline constexpr uint32_t ps2_cs_setup_us = 5; // 稳定cs
 inline constexpr servo::config servos[] = {
     {bsp::peripherals::tim1, bsp::pwm::channel::ch1, 1000, 2000, servo::servo_role::base,
         0.83775804f, 1500.0f, 636.6f}, // 大臂：水平时为中位
-    {bsp::peripherals::tim1, bsp::pwm::channel::ch2, 1000, 1900, servo::servo_role::elbow,
+    {bsp::peripherals::tim1, bsp::pwm::channel::ch2, 900, 1900, servo::servo_role::elbow,
         2.05948852f, 1500.0f, -636.6f}, // 小臂：指向 +x 时为中位
 
 };
 
-inline constexpr float calib_step_deg = 5.0f; // 单舵机微调步长,度
+inline constexpr float calib_step_deg = 4.0f; // 单舵机微调步长,度
 
 struct arm_config
 {

@@ -60,7 +60,7 @@ inline unsigned encode(uint8_t* out, uint16_t id, uint8_t seq, const uint8_t* da
 struct decoder
 {
     uint8_t buf[73]{};
-    unsigned used = 0;
+    unsigned used = 0; // 缓存，还没解析完的字节数
     uint32_t errors = 0;
     uint32_t last_byte = 0;
 

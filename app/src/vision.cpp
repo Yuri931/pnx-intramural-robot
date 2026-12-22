@@ -196,7 +196,7 @@ void manual_claw(uint16_t pressed, uint16_t held, uint32_t now) noexcept
     {
         loaded = false;
     }
-    else if ((pressed & ps2_remote::button_select) && closed && now - closed_ms >= closing_ms)
+    else if ((pressed & ps2_remote::button_square) && closed && now - closed_ms >= closing_ms)
     {
         loaded = true;
     }
@@ -246,7 +246,7 @@ bool update(bool automatic, chassis::mode& mode, chassis::target& target) noexce
     chassis::target actual{};
     const bool ok = chassis::measure(actual, can_timeout_ms);
     const speed measured{actual.vx, actual.vy, actual.omega};
-    state.tick(now, ok, opening_ms);
+    state.tick(now, ok, opening_ms); // 故障、速度超时，开爪判定
 
     // 只处理本周期开头已有的块，避免串口流量占满控制线程。
     while (tail != end)
@@ -269,7 +269,7 @@ bool update(bool automatic, chassis::mode& mode, chassis::target& target) noexce
     }
 
     // state.tx.send(now, ok ? &measured : nullptr, submit);
-    constexpr bool speed_test = true;
+    constexpr bool speed_test = false;
 
     // 手动设置需要发送给视觉的模拟速度
     const speed test_speed{

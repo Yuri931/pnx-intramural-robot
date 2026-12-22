@@ -21,9 +21,14 @@ uint8_t active = 0; // 单轮台架测试
 chassis::mode selected = chassis::mode::relax;
 chassis::target requested{};
 
-volatile float debug_ref = 0.0f; // 目标速度，rad/s
-volatile float debug_fdb = 0.0f; // 实测速度，rad/s
-volatile float debug_out = 0.0f; // PID 输出，电流计数
+// volatile float debug_ref = 0.0f; // 目标速度，rad/s
+// volatile float debug_fdb = 0.0f; // 实测速度，rad/s
+// volatile float debug_out = 0.0f; // PID 输出，电流计数
+
+volatile float debug_ref[tuning::wheel_count]{};
+volatile float debug_fdb[tuning::wheel_count]{};
+volatile float debug_out[tuning::wheel_count]{};
+volatile float debug_current[tuning::wheel_count]{};
 
 bool send(void*, uint8_t slot,
     const motor::dji::frame_t& frame) noexcept // 将一帧电控命令发到总线上
@@ -219,9 +224,18 @@ void update() noexcept
     drivetrain.update();
 
     const uint8_t watched = (selected == mode::wheel) ? 0 : active;
-    debug_ref = wheels[watched].speed_pid.ref;
-    debug_fdb = wheels[watched].fdb.velocity;
-    debug_out = wheels[watched].speed_pid.result;
+    // debug_ref = wheels[watched].speed_pid.ref;
+    // debug_fdb = wheels[watched].fdb.velocity;
+    // debug_out = wheels[watched].speed_pid.result;
+
+    for (uint8_t i = 0; i < tuning::wheel_count; ++i)
+    {
+        debug_ref[i] = wheels[i].speed_pid.ref; // 给定轮速，rad/s
+        debug_fdb[i] = wheels[i].fdb.velocity;  // 实际轮速，rad/s
+        // debug_out[i] = wheels[i].speed_pid.result; // PID 输出，电流计数
+        // debug_current[i] = wheels[i].fdb.current;  // 实际电流反馈，需先加字段
+    }
+
     // 反馈超时的电机强制退到空转：断线、上电顺序错、电调没接上都表现为这里被清掉。
     for (auto& item : wheels)
     {

@@ -6,13 +6,30 @@
 #include "main.h"
 #include "tuning.hpp"
 #include "tx_api.h"
+#include "user_config.hpp"
 
 namespace ps2_remote
 {
+// Cortex Live Watch 展开 ps2_remote::diag。只由遥控线程写，控制线程仍用 fetch。
+struct diagnostics
+{
+    uint32_t polls = 0;       // 普通查询次数
+    uint32_t io_errors = 0;   // GPIO 或 SPI 调用失败（含配置命令）
+    uint32_t bad_frames = 0;  // SPI 已完成，但帧头或模式不符合要求
+    uint32_t good_frames = 0; // 收到有效模拟帧
+    uint32_t retries = 0;     // 重新配置次数
+    bool io_ok = false;       // 最近一次普通查询的 SPI 传输结果
+    bool waiting = true;      // 等待松开按键、摇杆回中
+    bool permitted = false;   // RFID 遥控权限
+};
+
+volatile diagnostics diag{};
+
 namespace
 {
 constexpr ULONG stack_size = 2048;
-// 一帧 9 字节 @328 kHz 约 0.22 ms，5 ms 超时足够且不会把 20 ms 周期拖长。
+constexpr uint32_t retry_interval_ms = 500;
+constexpr uint32_t timeout_ms = user_config::remoter::offline_timeout_ms;
 constexpr uint32_t transfer_timeout_ms = 5;
 
 // CS 低有效，而 gpio::config 的 active 默认是 high
@@ -29,16 +46,18 @@ bool snapshot_valid = false; // 成功收到快照
 
 // CS 拉低 → 9 字节 → CS 拉高。阻塞方式（不走中断）：164 kHz 下一帧约 0.44 ms，
 // 在 20 ms 周期里可忽略，也就不用管 SPI 中断在 bsp 层是否被使能。
-bool transfer(const uint8_t* tx, uint8_t* rx) noexcept
+template <unsigned N> bool transfer(const uint8_t (&tx)[N], uint8_t* rx) noexcept
 {
+    static_assert(N <= remotes::ps2::frame_size);
     if (bsp::gpio::set_active(tuning::ps2_cs, true) != pnxtypes::status::ok)
     {
+        ++diag.io_errors;
         return false;
     }
     // 片选建立时间：手柄从 CS 拉低到第一个时钟沿要留余量，否则首字节采样在拐点上。
     bsp::dwt::delay_us(tuning::ps2_cs_setup_us);
     bool ok = true;
-    for (uint8_t i = 0; i < remotes::ps2::frame_size; ++i)
+    for (uint8_t i = 0; i < N; ++i)
     {
         if (bsp::spi::transmit_receive(tuning::ps2_spi, &tx[i], &rx[i], 1, transfer_timeout_ms) !=
             pnxtypes::status::ok)
@@ -49,38 +68,37 @@ bool transfer(const uint8_t* tx, uint8_t* rx) noexcept
         bsp::dwt::delay_us(16);
     }
     // 收发失败也必须把 CS 抬回去，否则总线一直被占，下一帧必定失败。
-    (void)bsp::gpio::set_active(tuning::ps2_cs, false);
+    if (bsp::gpio::set_active(tuning::ps2_cs, false) != pnxtypes::status::ok)
+    {
+        ok = false;
+    }
+    if (!ok)
+    {
+        ++diag.io_errors;
+    }
     return ok;
 }
 
-// 手柄上电可能是数字模式（ID 0x41），此时 5..8 字节不是模拟量，decode 会一直拒帧。
-// 0x43 进配置 → 0x44 打开模拟并锁定（byte4 = 0x01 防止误按 ANALOG 键切回）→ 0x4F 退出，
-// 之后才能用 0x42 正常读。成功后 raw[1] 应该变成 0x73。
+// 按 PS2X 的顺序请求模拟模式。配置结束后用下一次 0x42 查询实际确认。
+// 0x43 的第 4 字节决定进入/退出。0x4F 用来设置返回数据格式。
 void enter_analog() noexcept
 {
-    static constexpr uint8_t enter[remotes::ps2::frame_size]{0x01, 0x43, 0x00, 0x01, 0x00, 0x00,
-        0x00, 0x00, 0x00};
-    static constexpr uint8_t analog[remotes::ps2::frame_size]{0x01, 0x44, 0x00, 0x01, 0x00, 0x00,
-        0x00, 0x00, 0x00};
-    static constexpr uint8_t leave[remotes::ps2::frame_size]{0x01, 0x4F, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00};
+    static constexpr uint8_t enter[]{1, 0x43, 0, 1, 0};
+    static constexpr uint8_t analog[]{1, 0x44, 0, 1, 3, 0, 0, 0, 0};
+    static constexpr uint8_t leave[]{1, 0x43, 0, 0, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A};
     uint8_t rx[remotes::ps2::frame_size]{};
-    if (!transfer(enter, rx))
+    if (transfer(enter, rx))
     {
-        return;
+        tx_thread_sleep(20);
+        (void)transfer(analog, rx);
     }
-    tx_thread_sleep(20);
-    if (!transfer(analog, rx))
-    {
-        return;
-    }
+    // 即使中间失败，也尝试退出配置，避免设备一直停在配置态。
     tx_thread_sleep(20);
     (void)transfer(leave, rx);
     tx_thread_sleep(20);
 }
 
-// 手柄没有拨杆：把按钮翻译成 driver 层的档位语义，控制线程就不用区分输入设备。
-// 按住 L1 = 台架，按住 R1 = 整车，都不按 = 停；台架里 L2 选电流环/速度环，R2 轮换电机。
+// 底盘模式由 app_main.cpp 处理，保持原摇杆映射。
 remotes::reading translate(const remotes::ps2::sample& sample) noexcept
 {
     remotes::reading reading{};
@@ -117,36 +135,68 @@ void run(ULONG) // 线程入口
 {
     static constexpr uint8_t query[remotes::ps2::frame_size]{0x01, 0x42, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00};
-    uint8_t rx[remotes::ps2::frame_size]{};
     (void)bsp::gpio::set_active(tuning::ps2_cs, false);
 
     tx_thread_sleep(50);
-    enter_analog(); // 进入模拟模式
+    // 先正常轮询，已在模拟模式就不打断。连续失联后才触发配置。
+    uint32_t last_good = HAL_GetTick();
+    uint32_t last_retry = last_good - retry_interval_ms;
 
     for (;;)
     {
-        if (transfer(query, rx))
+        remotes::ps2::frame raw{};
+        ++diag.polls;
+        const bool received = transfer(query, raw.bytes);
+        const uint32_t now = HAL_GetTick();
+        diag.io_ok = received;
+        diag.permitted = remotes::enabled();
+        if (now - last_good > timeout_ms || !diag.permitted)
         {
-            remotes::ps2::frame raw{};
-            for (uint8_t i = 0; i < remotes::ps2::frame_size; ++i)
-            {
-
-                raw.bytes[i] = rx[i];
-            }
+            diag.waiting = true;
+        }
+        bool valid = false;
+        remotes::ps2::sample sample{};
+        if (received)
+        {
+            // 调试用原始帧在解码前保存。0x41、0xF3、全 FF 等也可以观察。
+            last_raw = raw;
             if (raw.bytes[1] == 0x79U)
             {
                 raw.bytes[1] = 0x73U;
             }
-            remotes::ps2::sample sample{};
-            if (remotes::ps2::decode(raw, sample, deadzone) == pnxtypes::status::ok)
+            // RFID 禁用时设备层会直接返回中立值，需先独立检查帧头。
+            valid = raw.bytes[0] == 0xFF && raw.bytes[2] == 0x5A &&
+                    (raw.bytes[1] == 0x73 || raw.bytes[1] == 0x53) &&
+                    remotes::ps2::decode(raw, sample, deadzone) == pnxtypes::status::ok;
+            if (!valid)
             {
-                last_raw = raw;
-                last_sample = sample;
-                last_ms = HAL_GetTick();
+                ++diag.bad_frames;
+            }
+        }
+        if (valid)
+        {
+            last_good = now;
+            last_ms = now;
+            last_sample = sample;
+            ++diag.good_frames;
+            // 防止重连时仍按住 SELECT / L1 造成误切换。先松键、回中再允许控制。
+            if (diag.permitted && sample.buttons == 0 && sample.lx == 0 && sample.ly == 0 &&
+                sample.rx == 0 && sample.ry == 0)
+            {
+                diag.waiting = false;
+            }
+            if (!diag.waiting && diag.permitted)
+            {
                 publish(translate(sample));
             }
         }
-        // 解码失败就不发布：控制线程按 offline_timeout_ms 判失联，自动回 relax。
+        else if (now - last_good > timeout_ms && now - last_retry >= retry_interval_ms)
+        {
+            last_retry = now;
+            ++diag.retries;
+            enter_analog();
+        }
+        // 坏帧和配置命令均不刷新控制快照，保留 app_main 的失联保护。
         tx_thread_sleep(period_ms);
     }
 }

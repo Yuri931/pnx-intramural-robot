@@ -72,17 +72,17 @@ struct exchange
         }
 
         // 仅限无 CAN、无底盘动力的串口联调
-        constexpr bool uart_test = true;
+        constexpr bool uart_test = false;
 
-        if (!uart_test && (!motors_ok || now - start_ms >= 60000))
+        if (!uart_test && !motors_ok) // 暂时删掉60s
         {
             fail();
             return;
         }
-        // if (!motors_ok || now - start_ms >= 60000)
-        // {
+        //  if (!motors_ok || now - start_ms >= 60000)
+        //  {
         //     fail();
-        //     return;
+        //      return;
         // }
         if (!timed_out && now - (live ? speed_ms : start_ms) > 100)
         {

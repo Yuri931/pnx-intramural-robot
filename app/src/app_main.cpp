@@ -37,39 +37,24 @@ alignas(8) uint8_t control_stack[control_stack_size]{};
 constexpr uint8_t servo_count =
     static_cast<uint8_t>(sizeof(tuning::servos) / sizeof(tuning::servos[0]));
 
-// LED 只在"该亮/该灭"变化时才写一次：WS2812 是阻塞 SPI，
-// 1 kHz 循环里每帧写会拖垮控制周期。
+// 只在灯色变化时写一次：WS2812 是阻塞 SPI，
+// 1 kHz 循环里每帧写会拖垮控制周期。手动绿灯，自动蓝灯。
 struct led_state
 {
-    chassis::mode stage = chassis::mode::relax;
-    bool lit = false;
+    bool automatic = false;
     bool valid = false;
 };
 
-void show_stage(chassis::mode value) noexcept;
-
-void update_led(led_state& state, chassis::mode stage, bool steady, uint32_t now) noexcept
+void update_led(led_state& state, bool automatic) noexcept
 {
-    // steady = 整臂模式：常亮；否则以 250 ms 半周期闪。
-    const bool want = steady || (((now / 250U) % 2U) == 0U);
-
-    if (state.valid && state.stage == stage && state.lit == want)
+    if (state.valid && state.automatic == automatic)
     {
         return;
     }
 
-    state.stage = stage;
-    state.lit = want;
+    state.automatic = automatic;
     state.valid = true;
-
-    if (want)
-    {
-        show_stage(stage);
-    }
-    else
-    {
-        (void)led::all_off();
-    }
+    (void)led::on(automatic ? led::color::blue : led::color::green);
 }
 
 float decelerate(float current, float target, float max_delta) noexcept
@@ -141,42 +126,11 @@ pnxtypes::status init_servos() noexcept
     return pnxtypes::status::ok;
 }
 
-void show_stage(chassis::mode value) noexcept
-{
-    switch (value)
-    {
-        case chassis::mode::current: // 台架速度环
-        {
-            (void)led::on(led::color::blue);
-            break;
-        }
-
-        case chassis::mode::velocity: // 台架（velocity 在此兼作“台架”标记）
-        {
-
-            (void)led::on(led::color::blue);
-            break;
-        }
-        case chassis::mode::wheel: // 整车
-        {
-            (void)led::on(led::color::green);
-            break;
-        }
-        case chassis::mode::relax: // relax
-            (void)led::on(led::color::white);
-            break;
-        default:
-        {
-            (void)led::on(led::color::red);
-            break;
-        }
-    }
-}
-
 void run_control(ULONG)
 {
     uint8_t bench = 0;
     chassis::mode latched = chassis::mode::relax;
+    bool automatic = false;
 
     // 机械臂：整臂 / 单舵机
 
@@ -195,47 +149,64 @@ void run_control(ULONG)
     led_state ui{};
     chassis::target drive_target{};
 
-    update_led(ui, latched, whole_arm, HAL_GetTick());
+    update_led(ui, automatic);
 
     for (;;)
     {
-        chassis::mode now_mode = chassis::mode::relax;
-        chassis::target target{};
-        // RFID
-        if (vision::update(true, now_mode, target))
-        {
-            latched = chassis::mode::relax;
-            bench = 0;
-            last_buttons = 0;
-            wait_neutral = true;
-            last_auto_ms = HAL_GetTick();
-            update_led(ui, now_mode, false, last_auto_ms);
-            chassis::set(now_mode);
-            chassis::command(target);
-            chassis::update();
-            tx_thread_sleep(1);
-            continue;
-        }
-
         uint32_t stamp = 0;
         bool valid = false;
-        const auto remote = ps2_remote::fetch(stamp, valid); // remote读数
+        const auto remote = ps2_remote::fetch(stamp, valid);
         const uint32_t now = HAL_GetTick();
         const bool fresh = valid && now - stamp <= user_config::remoter::offline_timeout_ms;
-        // 上电、手柄重连、自动结束后先等新样本回中，再允许新的按键沿。
+
+        // 手柄掉线只暂停手动控制，不改写自动/手动和手动档位；
+        // 自动模式不依赖手柄，档位留给操作者，重连后回中即可恢复。
         if (!fresh)
         {
             wait_neutral = true;
-            latched = chassis::mode::relax;
         }
+        // 上电、手柄重连、自动结束后先等新样本回中，再允许新的按键沿。
         if (fresh && now - last_auto_ms > 120 && remote.buttons == 0 && remote.right_x == 0 &&
             remote.right_y == 0 && remote.left_x == 0)
         {
             wait_neutral = false;
         }
         const bool online = fresh && !wait_neutral && remotes::enabled();
-        const uint16_t buttons = online ? remote.buttons : 0;
+        // 自动模式下也要能读 SELECT 退出，所以按键不随 wait_neutral 清零。
+        const uint16_t buttons = fresh && remotes::enabled() ? remote.buttons : 0;
         const uint16_t pressed = static_cast<uint16_t>(buttons & ~last_buttons); // 新按下的
+
+        // SELECT：手动 ⇄ 自动。退出后先回 relax，等摇杆和按键回中再允许手动控制。
+        if ((pressed & ps2_remote::button_select) != 0)
+        {
+            automatic = !automatic;
+            latched = chassis::mode::relax;
+            bench = 0;
+            wait_neutral = true;
+            last_auto_ms = now;
+
+            if (!automatic)
+            {
+                chassis::set(chassis::mode::relax);
+                chassis::command({});
+                chassis::update();
+            }
+        }
+
+        chassis::mode now_mode = chassis::mode::relax;
+        chassis::target target{};
+
+        if (vision::update(automatic, now_mode, target))
+        {
+            update_led(ui, automatic);
+            chassis::select(bench);
+            chassis::set(now_mode);
+            chassis::command(target);
+            chassis::update();
+            last_buttons = buttons;
+            tx_thread_sleep(1);
+            continue;
+        }
 
         // ── 底盘：L1 循环 relax -> 台架 -> 整车 -> relax ────────────────────
         if ((pressed & ps2_remote::button_l1) != 0)
@@ -291,8 +262,8 @@ void run_control(ULONG)
         if (online)
         {
             vision::manual_claw(pressed, buttons, now);
-            const bool up = (buttons & ps2_remote::button_up) != 0;
-            const bool down = (buttons & ps2_remote::button_down) != 0;
+            const bool up = (pressed & ps2_remote::button_up) != 0;
+            const bool down = (pressed & ps2_remote::button_down) != 0;
             const bool left = (buttons & ps2_remote::button_left) != 0;
             const bool right = (buttons & ps2_remote::button_right) != 0;
 
@@ -420,10 +391,7 @@ void run_control(ULONG)
             }
         }
 
-        update_led(ui, latched, whole_arm, now);
-
-        chassis::select(bench);
-        chassis::set(now_mode);
+        update_led(ui, automatic);
 
         chassis::select(bench);
         chassis::set(now_mode);
@@ -435,7 +403,8 @@ void run_control(ULONG)
 
             drive_target.vx = decelerate(drive_target.vx, target.vx, linear_delta);
             drive_target.vy = decelerate(drive_target.vy, target.vy, linear_delta);
-            drive_target.omega = decelerate(drive_target.omega, target.omega, angular_delta);
+            drive_target.omega = target.omega; // 旋转不做减速缓冲
+           // drive_target.omega = decelerate(drive_target.omega, target.omega, angular_delta);
 
             chassis::command(drive_target);
         }
@@ -446,8 +415,7 @@ void run_control(ULONG)
         }
 
         chassis::update();
-        chassis::command(target);
-        chassis::update();
+
         last_buttons = buttons;
         tx_thread_sleep(1);
     }
@@ -460,6 +428,7 @@ extern "C" void app_start()
     // return;
 
     (void)bsp::dwt::init();
+
     if (chassis::init() != pnxtypes::status::ok)
     {
         Error_Handler();
