@@ -339,8 +339,8 @@ void run_control(ULONG)
         if (online)
         {
             vision::manual_claw(pressed, buttons, now);
-            const bool up = (pressed & ps2_remote::button_up) != 0;
-            const bool down = (pressed & ps2_remote::button_down) != 0;
+            const bool up = (buttons & ps2_remote::button_up) != 0;
+            const bool down = (buttons & ps2_remote::button_down) != 0;
             const bool left = (buttons & ps2_remote::button_left) != 0;
             const bool right = (buttons & ps2_remote::button_right) != 0;
 
@@ -450,12 +450,12 @@ void run_control(ULONG)
                 const float step = tuning::calib_step_deg * 0.01745329f;
                 bool jogged = false;
 
-                if (up)
+                if ((pressed & ps2_remote::button_up) != 0)
                 {
                     joint_angle[arm_index] += step;
                     jogged = true;
                 }
-                if (down)
+                if ((pressed & ps2_remote::button_down) != 0)
                 {
                     joint_angle[arm_index] -= step;
                     jogged = true;
@@ -478,8 +478,10 @@ void run_control(ULONG)
             const float linear_delta = tuning::body_linear_decel * tuning::control_period_s;
             const float angular_delta = tuning::body_angular_decel * tuning::control_period_s;
 
-            drive_target.vx = decelerate(drive_target.vx, target.vx, linear_delta);
-            drive_target.vy = decelerate(drive_target.vy, target.vy, linear_delta);
+            drive_target.vx = target.vx;
+            drive_target.vy = target.vy;
+            // drive_target.vx = decelerate(drive_target.vx, target.vx, linear_delta);
+            // drive_target.vy = decelerate(drive_target.vy, target.vy, linear_delta);
             drive_target.omega = target.omega; // 旋转不做减速缓冲
             // drive_target.omega = decelerate(drive_target.omega, target.omega, angular_delta);
 

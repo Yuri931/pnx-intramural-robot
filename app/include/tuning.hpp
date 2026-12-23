@@ -48,7 +48,7 @@ inline constexpr speed_pid_config speed_pid[wheel_count]{
 // 台架指令幅值：遥控摇杆满量程对应的给定。
 inline constexpr float bench_max_current = 3000.0f; // 空载试转先给 30% 电流
 inline constexpr float bench_max_velocity = 20.0f;  // rad/s，约 95 rpm 输出轴，台架不要给太高
-inline constexpr float body_max_velocity = 1.0f;    // 整车平移 m/s
+inline constexpr float body_max_velocity = 0.60f;   // 整车平移 m/s
 inline constexpr float body_max_omega = 1.50f;      // 整车自转 rad/s
 
 inline constexpr float body_linear_decel = 1.0f;   // 平移减速 m/s²
@@ -69,7 +69,7 @@ inline constexpr servo::config servos[] = {
 
 };
 
-inline constexpr float calib_step_deg = 4.0f; // 单舵机微调步长,度
+inline constexpr float calib_step_deg = 2.0f; // 单舵机微调步长,度
 
 struct arm_config
 {
