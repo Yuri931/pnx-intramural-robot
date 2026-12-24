@@ -79,11 +79,11 @@ float decelerate(float current, float target, float max_delta) noexcept
 bool solve_and_write(float x, float y, arm::pose& out) noexcept
 {
     // 1. 工作半径限制
-    const float r = std::sqrt(x * x + y * y);
-    if (r > tuning::arm.reach_max_mm || r < tuning::arm.reach_min_mm)
-    {
-        return false;
-    }
+    // const float r = std::sqrt(x * x + y * y);
+    // if (r > tuning::arm.reach_max_mm || r < tuning::arm.reach_min_mm)
+    // {
+    //     return false;
+    // }
 
     // 2. 逆解
     if (!arm::inverse(x, y, tuning::arm.l1_mm, tuning::arm.l3_mm, tuning::arm.c_rad,
@@ -432,8 +432,8 @@ void run_control(ULONG)
                         nx -= step;
                     }
 
-                    nx = std::clamp(nx, tuning::arm.x_min_mm, tuning::arm.x_max_mm);
-                    ny = std::clamp(ny, tuning::arm.y_min_mm, tuning::arm.y_max_mm);
+                    // nx = std::clamp(nx, tuning::arm.x_min_mm, tuning::arm.x_max_mm);
+                    // ny = std::clamp(ny, tuning::arm.y_min_mm, tuning::arm.y_max_mm);
 
                     arm::pose solved{};
                     if (solve_and_write(nx, ny, solved))

@@ -73,20 +73,20 @@ inline constexpr float calib_step_deg = 2.0f; // 单舵机微调步长,度
 
 struct arm_config
 {
-    float l1_mm = 190.0f;       // 大臂 O->E
-    float l3_mm = 190.0f;       // 小臂 E->P
-    float c_rad = 3.23758576f;  // theta2 = phi + C，装配后标定（先给 120deg）
-    float step_mm = 10.0f;      // 方向键步长
-    float reach_min_mm = 20.0f; // 软限位，避开原点和奇异
-    float reach_max_mm = 290.0f;
+    float l1_mm = 190.0f;      // 大臂 O->E
+    float l3_mm = 190.0f;      // 小臂 E->P
+    float c_rad = 3.23758576f; // theta2 = phi + C，装配后标定（先给 120deg）
+    float step_mm = 10.0f;     // 方向键步长
+    // float reach_min_mm = 20.0f; // 软限位，避开原点和奇异
+    // float reach_max_mm = 290.0f;
     float x0_mm = 199.84467f; // 上电目标
     float y0_mm = -34.33959f;
     bool elbow_up = true;
     float grip_width = 100.0f; // 小臂末端到夹爪中心的距离
-    float x_min_mm = -290.0f;
-    float x_max_mm = 290.0f;
-    float y_min_mm = -290.0f;
-    float y_max_mm = 290.0f;
+    // float x_min_mm = -290.0f;
+    // float x_max_mm = 290.0f;
+    // float y_min_mm = -290.0f;
+    // float y_max_mm = 290.0f;
     uint32_t step_period_ms = 100; // 按住方向键时，每 100 ms 走一步
     uint32_t reset_base_us = 1500; // 复位
     uint32_t reset_elbow_us = 1500;
